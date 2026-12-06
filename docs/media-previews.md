@@ -43,6 +43,12 @@ PATH・一時ディレクトリ設定で `scripts/check-media-tools.sh --ai-audi
 無音の検出、`libmp3lame` でのMP3生成、FFprobeでの読み戻しを確認します。
 この確認でパッケージの導入や更新は行いません。
 
+Go が組織の機能フラグを照会する際は、`mitsubachi-ai-internal.service` の
+Unix socket `/run/mitsubachi-ai-internal/ruby.sock` を使用します。インストーラーは
+専用 unit を配置し、実行サービスの有効化は行いません。Rubyの対応releaseとmigration
+を反映してから、管理者が `mitsubachi-ai-internal` グループを準備してGo実行ユーザー
+を所属させ、unitを起動します。Rubyのrelease切替後は、このunitも再起動します。
+
 ## Preview cache directory
 
 通常の初期構築では `scripts/bootstrap_ubuntu.sh` が mountpoint を確認した後、
