@@ -49,6 +49,14 @@ Unix socket `/run/mitsubachi-ai-internal/ruby.sock` を使用します。イン�
 を反映してから、管理者が `mitsubachi-ai-internal` グループを準備してGo実行ユーザー
 を所属させ、unitを起動します。Rubyのrelease切替後は、このunitも再起動します。
 
+ローカル分割は `mitsubachi-audio-worker.service` が処理します。Goの
+`cmd/audio-worker` をビルドし、実行ファイルを
+`/opt/mitsubachi-go/current/audio-worker` に配置します。専用の
+`mitsubachi-audio` ユーザー・グループを作成し、既存の
+`mitsubachi-files` グループ経由で元音声を読み取れることを確認します。
+Goには既存ストレージへの書き込みを許可せず、新しいMP3の登録はRubyが行います。
+本番の専用ユーザーでメディアツールを確認してから、管理者がこのunitを有効化します。
+
 ## Preview cache directory
 
 通常の初期構築では `scripts/bootstrap_ubuntu.sh` が mountpoint を確認した後、

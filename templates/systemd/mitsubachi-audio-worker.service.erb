@@ -1,0 +1,25 @@
+[Unit]
+Description=Mitsubachi local audio worker
+Requires=mitsubachi-ai-internal.service
+After=mitsubachi-ai-internal.service
+ConditionPathIsExecutable=/opt/mitsubachi-go/current/audio-worker
+
+[Service]
+Type=simple
+User=mitsubachi-audio
+Group=mitsubachi-audio
+SupplementaryGroups=mitsubachi-ai-internal mitsubachi-files
+Environment=MITSUBACHI_AI_INTERNAL_SOCKET=/run/mitsubachi-ai-internal/ruby.sock
+ExecStart=/opt/mitsubachi-go/current/audio-worker
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+MemoryMax=512M
+TasksMax=96
+
+[Install]
+WantedBy=multi-user.target
