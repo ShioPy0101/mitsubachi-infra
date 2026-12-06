@@ -35,6 +35,14 @@ package、設定、filesystem を変更しません。標準外の FFmpeg を使
 `/etc/mitsubachi/rails.env` の運用手順で `MEDIA_FFMPEG_PATH` を設定し API を
 再起動します。repository 内の `.env` や credentials は変更しません。
 
+## AI素材管理のデプロイ前確認
+
+AI素材管理は、管理者が2026年12月6日に本番で確認した FFmpeg / FFprobe
+`4.4.2-0ubuntu0.22.04.1` を再利用します。Goサービスの実行ユーザーと同じ
+PATH・一時ディレクトリ設定で `scripts/check-media-tools.sh --ai-audio` を実行し、
+無音の検出、`libmp3lame` でのMP3生成、FFprobeでの読み戻しを確認します。
+この確認でパッケージの導入や更新は行いません。
+
 ## Preview cache directory
 
 通常の初期構築では `scripts/bootstrap_ubuntu.sh` が mountpoint を確認した後、
