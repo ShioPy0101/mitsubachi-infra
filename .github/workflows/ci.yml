@@ -58,6 +58,9 @@ jobs:
       - name: アップロード観測テストを実行
         run: ruby -Itest test/upload_observability_test.rb
 
+      - name: 統合リリーステストを実行
+        run: ruby -Itest test/test_release_deployment.rb
+
       - name: シェル統合テストを実行
         run: bash test/run_shell_tests.sh
 

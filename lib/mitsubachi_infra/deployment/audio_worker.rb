@@ -107,8 +107,8 @@ module MitsubachiInfra
         @runner.run('systemctl', 'enable', UNIT)
       end
 
-      def recover(previous_release)
-        if previous_release
+      def recover(previous_release, was_active:)
+        if previous_release && was_active
           restart
         else
           @runner.run('systemctl', 'stop', UNIT, allow_failure: true)
@@ -124,6 +124,7 @@ module MitsubachiInfra
         release, = prepare(ref: ref, env_file: env_file)
         return if @runner.dry_run
 
+        was_active = active?
         host.prepare_audio
         migrate(release, env_file: env_file)
         host.apply(audio: true)
@@ -133,7 +134,7 @@ module MitsubachiInfra
           enable
         rescue StandardError
           rollback.call
-          recover(previous_release)
+          recover(previous_release, was_active: was_active)
           raise
         end
         cleanup(previous_release)

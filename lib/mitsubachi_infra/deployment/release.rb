@@ -325,7 +325,7 @@ module MitsubachiInfra
         state[:audio_rollback]&.call
         restart_services(allow_failure: true)
         if state[:audio_rollback]
-          @audio_worker.recover(state[:previous_audio])
+          @audio_worker.recover(state[:previous_audio], was_active: state[:audio_was_active])
         elsif state[:audio_was_active]
           @audio_worker.restart
         end

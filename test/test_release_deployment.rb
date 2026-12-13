@@ -90,7 +90,7 @@ class ReleaseDeploymentTest < Minitest::Test
     def migrate(*) = record(:migrate)
     def activate(*) = (record(:activate); [proc { record(:restore) }, '/old-go'])
     def restart = record(:restart)
-    def recover(path) = record([:recover, path])
+    def recover(path, was_active:) = record([:recover, path, was_active])
     def enable = record(:enable)
     def cleanup(*) = record(:cleanup)
 
@@ -292,7 +292,7 @@ class ReleaseDeploymentTest < Minitest::Test
     assert_raises(MitsubachiInfra::Error) do
       release.deploy(backend_ref: 'backend-ref', frontend_ref: 'frontend-ref', go_ref: 'go-ref')
     end
-    assert_equal [:validate, :prepare, :migrate, :activate, :restart, :restore, [:recover, '/old-go']], audio.calls
+    assert_equal [:validate, :prepare, :migrate, :activate, :restart, :restore, [:recover, '/old-go', false]], audio.calls
     assert_equal 'old', File.basename(File.realpath(File.join(@backend, 'current')))
     assert_equal 'old', File.basename(File.realpath(File.join(@frontend, 'current')))
     assert_equal 'succeeded', report.fetch('application_rollback')
