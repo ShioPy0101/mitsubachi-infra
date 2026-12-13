@@ -10,8 +10,7 @@ module MitsubachiInfra
     KEYS = %w[
       MITSUBACHI_AI_DATABASE_URL
       MITSUBACHI_AI_GATEWAY_URL
-      MITSUBACHI_AI_CLIENT_CERT
-      MITSUBACHI_AI_CLIENT_KEY
+      MITSUBACHI_AI_GATEWAY_TOKEN
     ].freeze
     VALUE = %r{\A[A-Za-z0-9._~:/?@!$&()*+,;=%\[\]-]+\z}
 
@@ -73,10 +72,8 @@ module MitsubachiInfra
         raise ValidationError, 'MITSUBACHI_AI_GATEWAY_URL must be an HTTPS origin'
       end
 
-      KEYS.last(2).each do |key|
-        unless values.fetch(key).start_with?('/') && !values.fetch(key).start_with?('/home/', '/root/')
-          raise ValidationError, "#{key} must be an absolute path outside home directories"
-        end
+      unless /\A[0-9a-f]{64}\z/.match?(values.fetch('MITSUBACHI_AI_GATEWAY_TOKEN'))
+        raise ValidationError, 'MITSUBACHI_AI_GATEWAY_TOKEN must be 64 lowercase hexadecimal characters'
       end
     end
 
