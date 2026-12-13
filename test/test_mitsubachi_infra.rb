@@ -32,7 +32,10 @@ class MitsubachiInfraTest < Minitest::Test
       example = File.join(ROOT, 'env/audio-worker.env.example')
       source = File.join(dir, 'input.env')
       destination = File.join(dir, 'audio-worker.env')
-      File.write(source, File.read(example).sub('REPLACE_PASSWORD', 'private%23value'), perm: 0o600)
+      token = 'ac' * 32
+      content = File.read(example).sub('REPLACE_PASSWORD', 'private%23value')
+                                  .sub('REPLACE_WITH_64_LOWERCASE_HEX_CHARACTERS', token)
+      File.write(source, content, perm: 0o600)
       runner = RecordingRunner.new(dry_run: true)
       logger = StringIO.new
       environment = MitsubachiInfra::AudioWorkerEnvironment.new(runner: runner, logger: logger, path: destination)
@@ -46,13 +49,38 @@ class MitsubachiInfraTest < Minitest::Test
       installed = File.read(destination)
       assert_equal 0o600, File.stat(destination).mode & 0o777
       assert_includes installed, 'private%23value'
+      assert_includes installed, "MITSUBACHI_AI_GATEWAY_TOKEN=#{token}"
       refute_includes logger.string, 'private%23value'
+      refute_includes logger.string, token
       assert_includes runner.commands, ['chown', 'root:root', destination]
 
       File.open(source, 'a') { |file| file.puts 'DEVKIT_GATEWAY_TOKEN=private-value' }
       error = assert_raises(MitsubachiInfra::ValidationError) { environment.configure(source) }
       refute_includes error.message, 'private-value'
       assert_equal installed, File.read(destination)
+    end
+  end
+
+  def test_ai環境は未設定と不正なトークンと旧証明書設定を拒否する
+    Dir.mktmpdir do |dir|
+      source = File.join(dir, 'input.env')
+      example = File.read(File.join(ROOT, 'env/audio-worker.env.example'))
+      token_line = example.lines.find { |line| line.start_with?('MITSUBACHI_AI_GATEWAY_TOKEN=') }
+      logger = StringIO.new
+      environment = MitsubachiInfra::AudioWorkerEnvironment.new(runner: RecordingRunner.new(dry_run: true),
+                                                                logger: logger)
+      [
+        example.delete_suffix(token_line),
+        example.sub(token_line, "MITSUBACHI_AI_GATEWAY_TOKEN=secret-invalid\n"),
+        example.sub(token_line, "MITSUBACHI_AI_GATEWAY_TOKEN=#{'a' * 64}\n") +
+          "MITSUBACHI_AI_CLIENT_CERT=/private/legacy.pem\n"
+      ].each do |input|
+        File.write(source, input, perm: 0o600)
+        error = assert_raises(MitsubachiInfra::ValidationError) { environment.configure(source) }
+        refute_includes error.message, 'secret-invalid'
+        refute_includes error.message, '/private/legacy.pem'
+      end
+      assert_empty logger.string
     end
   end
 
