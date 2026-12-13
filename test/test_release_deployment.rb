@@ -76,6 +76,35 @@ class ReleaseDeploymentTest < Minitest::Test
     end
   end
 
+  class AudioWorker
+    attr_reader :calls
+
+    def initialize(fail_at: nil)
+      @fail_at = fail_at
+      @calls = []
+    end
+
+    def active? = false
+    def validate!(**) = record(:validate)
+    def prepare(**) = (record(:prepare); ['/unused', 'go-sha'])
+    def migrate(*) = record(:migrate)
+    def activate(*) = (record(:activate); [proc { record(:restore) }, '/old-go'])
+    def restart = record(:restart)
+    def recover(path, was_active:) = record([:recover, path, was_active])
+    def enable = record(:enable)
+    def cleanup(*) = record(:cleanup)
+
+    def record(step)
+      @calls << step
+      raise MitsubachiInfra::Error, "#{step} failed" if @fail_at == step
+    end
+  end
+
+  class Host
+    def prepare_audio; end
+    def apply(**); end
+  end
+
   class Migration
     attr_reader :calls
 
@@ -222,15 +251,51 @@ class ReleaseDeploymentTest < Minitest::Test
   end
 
   def build_release(backup: Backup.new, migration: Migration.new, health: Health.new, smoke: Smoke.new,
-                    diagnostics: Diagnostics.new, dry_run: false)
+                    diagnostics: Diagnostics.new, dry_run: false, audio: nil, host: nil)
     runner = Runner.new(dry_run: dry_run)
     maintenance = MitsubachiInfra::Deployment::Maintenance.new(path: @maintenance_path, runner: runner,
                                                                logger: StringIO.new)
     release = TestRelease.new(config: @config, runner: runner, logger: StringIO.new, preflight: Preflight.new,
                               database_backup: backup, migration: migration, health: health,
                               smoke_tester: smoke, diagnostics: diagnostics, maintenance: maintenance,
-                              lock: proc { |&block| block.call })
+                              lock: proc { |&block| block.call }, audio_worker: audio, host_configuration: host)
     [release, runner]
+  end
+
+  def test_go_build_failure_stops_before_any_schema_or_release_change
+    audio = AudioWorker.new(fail_at: :prepare)
+    migration = Migration.new
+    release, = build_release(audio: audio, host: Host.new, migration: migration)
+    assert_raises(MitsubachiInfra::Error) do
+      release.deploy(backend_ref: 'backend-ref', frontend_ref: 'frontend-ref', go_ref: 'go-ref')
+    end
+    assert_equal %i[validate prepare], audio.calls
+    assert_empty migration.calls
+    assert_equal 'old', File.basename(File.realpath(File.join(@backend, 'current')))
+    assert_equal 'go_prepare', report.fetch('failed_step')
+  end
+
+  def test_go_migration_failure_preserves_running_binaries
+    audio = AudioWorker.new(fail_at: :migrate)
+    release, = build_release(audio: audio, host: Host.new)
+    assert_raises(MitsubachiInfra::Error) do
+      release.deploy(backend_ref: 'backend-ref', frontend_ref: 'frontend-ref', go_ref: 'go-ref')
+    end
+    assert_equal %i[validate prepare migrate], audio.calls
+    assert_equal 'old', File.basename(File.realpath(File.join(@backend, 'current')))
+    assert_equal 'go_migration', report.fetch('failed_step')
+  end
+
+  def test_failed_go_restart_rolls_back_all_applications
+    audio = AudioWorker.new(fail_at: :restart)
+    release, = build_release(audio: audio, host: Host.new)
+    assert_raises(MitsubachiInfra::Error) do
+      release.deploy(backend_ref: 'backend-ref', frontend_ref: 'frontend-ref', go_ref: 'go-ref')
+    end
+    assert_equal [:validate, :prepare, :migrate, :activate, :restart, :restore, [:recover, '/old-go', false]], audio.calls
+    assert_equal 'old', File.basename(File.realpath(File.join(@backend, 'current')))
+    assert_equal 'old', File.basename(File.realpath(File.join(@frontend, 'current')))
+    assert_equal 'succeeded', report.fetch('application_rollback')
   end
 
   def deploy(release)

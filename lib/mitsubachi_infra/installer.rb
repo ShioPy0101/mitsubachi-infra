@@ -40,6 +40,8 @@ module MitsubachiInfra
       lib/mitsubachi_infra/server_identity.rb
       lib/mitsubachi_infra/rails_command.rb
       lib/mitsubachi_infra/deployment/database_backup.rb
+      lib/mitsubachi_infra/deployment/audio_worker.rb
+      lib/mitsubachi_infra/deployment/host_configuration.rb
       lib/mitsubachi_infra/deployment/diagnostics.rb
       lib/mitsubachi_infra/deployment/maintenance.rb
       lib/mitsubachi_infra/deployment/migration.rb

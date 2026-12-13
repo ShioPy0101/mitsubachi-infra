@@ -1393,7 +1393,7 @@ class MitsubachiInfraTest < Minitest::Test
     assert_equal 0, MitsubachiInfra::CLI.new(['help'], repo_root: ROOT).run
 
     assert_includes stdout.string, 'mitsubachi-infra [--config PATH] [--dry-run] COMMAND [OPTIONS]'
-    assert_includes stdout.string, 'mitsubachi-infra deploy [all|backend|frontend] [--ref REF]'
+    assert_includes stdout.string, 'mitsubachi-infra deploy [all|backend|frontend|audio-worker] [--ref REF]'
     assert_includes stdout.string, 'Global options must precede COMMAND'
     refute_includes stdout.string, 'mitsubachi-infra deploy-backend'
     refute_includes stdout.string, 'mitsubachi-infra rollback-backend'

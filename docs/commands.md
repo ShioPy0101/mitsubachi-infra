@@ -85,7 +85,11 @@ sudo mitsubachi-infra rollback frontend
 
 ## AI ワーカーの設定と起動
 
-AI 専用 Cloudflare アカウントに新しい Gateway を配備し、Ruby の対象リリースと DB マイグレーションを適用してから、[AI 用の専用ユーザー・サービス・Go バイナリを準備](media-previews.md)します。切替前に、直前の Go バイナリと ENV ファイルを root のみ読める場所に保管します。
+アプリケーションの本番反映は Infra CLI から実行します。Ruby と Front を含む全サービスの反映は `deploy all`、バージョンを個別指定する場合は `deploy release --backend-ref RUBY_SHA --frontend-ref FRONT_SHA --go-ref GO_SHA` を使います。`deploy backend`、`deploy frontend`、`deploy audio-worker` は個別に反映します。従来の `deploy release` から `--go-ref` を省くと Ruby と Front のみを更新します。
+
+全サービスの反映は Ruby の依存解決・Front と Go のビルドを先に完了させ、次に Ruby・Go の順で DB を更新します。切替後に systemd と Nginx の設定を反映し、サービス状態と既存の本番スモークを検証します。失敗時は直前のアプリと引き継いだ AI ENV に戻し、マイグレーション済みの DB は維持します。初期構築では、Go リポジトリの `go.mod` に対応する Go と FFmpeg を利用できるようにし、既存の [ストレージ設定](media-previews.md) を済ませます。
+
+Cloudflare Workers は独立した配備先です。Gateway の `Deploy Gateway` と `cf-workers` Environment が Worker コード・Cloudflare側のSecretを管理します。Gatewayに変更があるときは、その配備と検証を済ませてから対応するサーバー側のリリースを行います。各リポジトリの CI はテストとビルド検証を担当します。
 
 初回だけ Infra のチェックアウトで雛形をコピーし、`sudoedit` で実値を入力します。接続先は Rails と同じプライマリ DB です。DB ロールには Go が管理するテーブルのマイグレーションと実行時の読み書きに必要な権限を付与します。移行時は既存の `MITSUBACHI_AI_DATABASE_URL` を維持します。値は引用符なしで記入し、DB パスワードの URL 特殊文字はパーセントエンコードします。
 `MITSUBACHI_AI_GATEWAY_URL` に本番 Gateway の `https://mitsubachi-ai-gateway.<subdomain>.workers.dev`、
@@ -94,19 +98,11 @@ AI 専用 Cloudflare アカウントに新しい Gateway を配備し、Ruby の
 ```bash
 sudo install -o root -g root -m 0600 env/audio-worker.env.example /root/audio-worker.env
 sudoedit /root/audio-worker.env
-sudo mitsubachi-infra --dry-run ai configure --env-file /root/audio-worker.env
-sudo mitsubachi-infra ai configure --env-file /root/audio-worker.env
+sudo mitsubachi-infra --dry-run deploy audio-worker --go-ref GO_SHA --audio-env-file /root/audio-worker.env
+sudo mitsubachi-infra deploy audio-worker --go-ref GO_SHA --audio-env-file /root/audio-worker.env
 ```
 
-`ai configure` は値を表示せず、検証済みの設定を `/etc/mitsubachi/audio-worker.env` に `root:root 0600` で配置します。dry-run は形式を検証します。DB 接続と Gateway 認証は起動後に確認します。
-
-| いつ | コマンド |
-| --- | --- |
-| 初めて起動する | `sudo systemctl enable --now mitsubachi-audio-worker.service` |
-| DB・Gateway 設定を更新した | `ai configure` の適用後に `sudo systemctl restart mitsubachi-audio-worker.service` |
-| Ruby のリリースを変更した | `sudo systemctl restart mitsubachi-ai-internal.service mitsubachi-audio-worker.service` |
-| 起動状態を調べる | `sudo systemctl status mitsubachi-ai-internal.service mitsubachi-audio-worker.service --no-pager` |
-| 起動エラーを調べる | `sudo journalctl -u mitsubachi-audio-worker.service -n 100 --no-pager` |
+更新する AI ENV を指定すると、Infra は値を表示せず、成功時に `/etc/mitsubachi/audio-worker.env` に `root:root 0600` で反映します。省略時は既存ファイルを使います。Rails と Front の既存管理ファイルも引き継ぎます。Go の単独デプロイは、対応する Ruby と Rails のマイグレーションが適用済みの環境で実行します。Go が管理する DB マイグレーションと内部 Unix socket の疎通は Infra が検証します。Cloudflare の Bearer 認証は自宅回線から確認してください。
 
 最初は検証用の組織・メンバーだけに AI 素材整理を許可し、アップロードから全体補正まで確認します。
 

@@ -9,6 +9,7 @@ require_relative 'command_runner'
 require_relative 'configuration'
 require_relative 'deploy_user'
 require_relative 'deployment/backend'
+require_relative 'deployment/host_configuration'
 require_relative 'deployment/frontend'
 require_relative 'deployment/rollback'
 require_relative 'deployment/release'
@@ -119,16 +120,31 @@ module MitsubachiInfra
         parser.on('--ref REF') { |v| opts[:ref] = v }
         parser.on('--backend-ref REF') { |v| opts[:backend_ref] = v }
         parser.on('--frontend-ref REF') { |v| opts[:frontend_ref] = v }
+        parser.on('--go-ref REF') { |v| opts[:go_ref] = v }
+        parser.on('--audio-env-file PATH') { |v| opts[:audio_env_file] = File.expand_path(v) }
         parser.on('--dry-run') do
           @options[:dry_run] = true
           @runner.dry_run = true
         end
       end.parse!(@argv)
-      if target == 'release'
-        Deployment::Release.new(config: @config, runner: @runner, logger: $stderr)
-                           .deploy(backend_ref: opts[:backend_ref], frontend_ref: opts[:frontend_ref])
+      raise ValidationError, 'unexpected deploy arguments' unless @argv.empty?
+
+      if target == 'release' || (target == 'all' && production_configured?)
+        run_integrated_release(target, opts)
         return
       end
+      if target == 'audio-worker'
+        production.verify_server!
+        locked do
+          Deployment::AudioWorker.new(config: @config, runner: @runner).deploy_release(
+            ref: opts[:go_ref] || opts[:ref] || @config.fetch('audio_worker').fetch('ref'),
+            env_file: opts[:audio_env_file], host: host_configuration
+          )
+        end
+        return
+      end
+      raise ValidationError, 'Go settings require deploy all, release, or audio-worker' if opts[:go_ref] || opts[:audio_env_file]
+
       locked do
         if production_configured?
           production.deploy(target, backend_ref: opts[:backend_ref] || opts[:ref],
@@ -148,7 +164,7 @@ module MitsubachiInfra
                                   health: health).deploy(ref: opts[:backend_ref] || opts[:ref])
           Deployment::Frontend.new(config: @config, runner: @runner,
                                    health: health).deploy(ref: opts[:frontend_ref] || opts[:ref])
-        else raise ValidationError, 'deploy target must be all, backend, or frontend'
+        else raise ValidationError, 'deploy target must be all, backend, frontend, audio-worker, or release'
         end
       end
     end
@@ -345,8 +361,9 @@ module MitsubachiInfra
           mitsubachi-infra ai configure --env-file PATH
 
         Application deployment:
-          mitsubachi-infra deploy [all|backend|frontend] [--ref REF]
-          mitsubachi-infra deploy release --backend-ref REF --frontend-ref REF
+          mitsubachi-infra deploy [all|backend|frontend|audio-worker] [--ref REF]
+          mitsubachi-infra deploy release --backend-ref REF --frontend-ref REF [--go-ref REF]
+          mitsubachi-infra deploy audio-worker [--go-ref REF] [--audio-env-file PATH]
           mitsubachi-infra rollback [all|backend|frontend]
           mitsubachi-infra maintenance enable|disable|status
           mitsubachi-infra smoke-test production --release-id ID
@@ -386,6 +403,30 @@ module MitsubachiInfra
       @production ||= Production.new(config: @config, repo_root: @repo_root, runner: @runner, logger: $stderr)
     end
 
+    def host_configuration
+      Deployment::HostConfiguration.new(config: @config, runner: @runner, repo_root: @repo_root)
+    end
+
+    def run_integrated_release(target, opts)
+      go_ref = opts[:go_ref]
+      backend_ref = opts[:backend_ref]
+      frontend_ref = opts[:frontend_ref]
+      if target == 'all'
+        go_ref ||= opts[:ref] || @config.fetch('audio_worker').fetch('ref')
+        backend_ref ||= opts[:ref] || @config.fetch('backend').fetch('ref')
+        frontend_ref ||= opts[:ref] || @config.fetch('frontend').fetch('ref')
+      end
+      if opts[:audio_env_file] && !go_ref
+        raise ValidationError, '--audio-env-file requires --go-ref for deploy release'
+      end
+
+      production.verify_server! if production_configured?
+      Deployment::Release.new(config: @config, runner: @runner, logger: $stderr,
+                              host_configuration: host_configuration)
+                         .deploy(backend_ref: backend_ref, frontend_ref: frontend_ref, go_ref: go_ref,
+                                 audio_env_file: opts[:audio_env_file])
+    end
+
     def deploy_production_alias(target)
       @config.validate!
       opts = {}
@@ -393,7 +434,13 @@ module MitsubachiInfra
         parser.on('--ref REF') { |v| opts[:ref] = v }
         parser.on('--backend-ref REF') { |v| opts[:backend_ref] = v }
         parser.on('--frontend-ref REF') { |v| opts[:frontend_ref] = v }
+        parser.on('--go-ref REF') { |v| opts[:go_ref] = v }
+        parser.on('--audio-env-file PATH') { |v| opts[:audio_env_file] = File.expand_path(v) }
       end.parse!(@argv)
+      if target == 'all'
+        run_integrated_release(target, opts)
+        return
+      end
       locked do
         production.deploy(target, backend_ref: opts[:backend_ref] || opts[:ref],
                                   frontend_ref: opts[:frontend_ref] || opts[:ref])

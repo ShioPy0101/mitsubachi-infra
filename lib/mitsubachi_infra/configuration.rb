@@ -75,6 +75,11 @@ module MitsubachiInfra
         'build_command' => %w[npm run build],
         'output_directory' => 'dist'
       },
+      'audio_worker' => {
+        'repository' => 'git@github.com:ShioPy0101/mitsubachi-go.git',
+        'ref' => 'main',
+        'keep_releases' => 5
+      },
       'https' => {
         'frontend_host' => 'mitsubachi.shiosalt.com',
         'api_host' => 'mitsubachi-api.shiosalt.com',

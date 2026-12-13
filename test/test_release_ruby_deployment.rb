@@ -97,8 +97,12 @@ class ReleaseRubyDeploymentTest < Minitest::Test
       'server_ip' => '192.168.1.2', 'paths' => { 'rails_root' => @dir, 'rails_env' => env }
     })
     @runner = Runner.new
+    host = MitsubachiInfra::Deployment::HostConfiguration.new(
+      config: @config, runner: @runner, repo_root: File.expand_path('..', __dir__),
+      systemd_root: File.join(@dir, 'systemd')
+    )
     @production = Production.new(config: @config, repo_root: File.expand_path('..', __dir__),
-                                 runner: @runner, logger: StringIO.new)
+                                 runner: @runner, logger: StringIO.new, host_configuration: host)
     @production.candidate = @new
     @health = Health.new
     @production.health = @health
