@@ -27,6 +27,50 @@ require 'mitsubachi_infra/rails_command'
 require 'mitsubachi_infra/systemd'
 
 class MitsubachiInfraTest < Minitest::Test
+  def test_ai環境の検証と秘密値を表示しない配置
+    Dir.mktmpdir do |dir|
+      example = File.join(ROOT, 'env/audio-worker.env.example')
+      source = File.join(dir, 'input.env')
+      destination = File.join(dir, 'audio-worker.env')
+      File.write(source, File.read(example).sub('REPLACE_PASSWORD', 'private%23value'), perm: 0o600)
+      runner = RecordingRunner.new(dry_run: true)
+      logger = StringIO.new
+      environment = MitsubachiInfra::AudioWorkerEnvironment.new(runner: runner, logger: logger, path: destination)
+
+      environment.configure(source)
+      refute_path_exists destination
+      assert_empty runner.commands
+
+      runner.dry_run = false
+      environment.configure(source)
+      installed = File.read(destination)
+      assert_equal 0o600, File.stat(destination).mode & 0o777
+      assert_includes installed, 'private%23value'
+      refute_includes logger.string, 'private%23value'
+      assert_includes runner.commands, ['chown', 'root:root', destination]
+
+      File.open(source, 'a') { |file| file.puts 'DEVKIT_GATEWAY_TOKEN=private-value' }
+      error = assert_raises(MitsubachiInfra::ValidationError) { environment.configure(source) }
+      refute_includes error.message, 'private-value'
+      assert_equal installed, File.read(destination)
+    end
+  end
+
+  def test_ai環境は共有ファイルとシンボリックリンクを拒否する
+    Dir.mktmpdir do |dir|
+      source = File.join(dir, 'input.env')
+      link = File.join(dir, 'link.env')
+      File.write(source, File.read(File.join(ROOT, 'env/audio-worker.env.example')), perm: 0o644)
+      File.symlink(source, link)
+      environment = MitsubachiInfra::AudioWorkerEnvironment.new(runner: RecordingRunner.new(dry_run: true),
+                                                                logger: StringIO.new)
+
+      assert_raises(MitsubachiInfra::ValidationError) { environment.configure(source) }
+      File.chmod(0o600, source)
+      assert_raises(MitsubachiInfra::ValidationError) { environment.configure(link) }
+    end
+  end
+
   class RecordingRunner
     attr_reader :commands
     attr_accessor :dry_run

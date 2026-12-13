@@ -8,6 +8,7 @@ require 'securerandom'
 require 'time'
 require 'yaml'
 require_relative 'atomic_writer'
+require_relative 'audio_worker_environment'
 require_relative 'certbot'
 require_relative 'deploy_user'
 require_relative 'env_templates'
@@ -30,6 +31,7 @@ module MitsubachiInfra
       lib/mitsubachi_infra.rb
       lib/mitsubachi_infra/cli.rb
       lib/mitsubachi_infra/installer.rb
+      lib/mitsubachi_infra/audio_worker_environment.rb
       lib/mitsubachi_infra/nginx.rb
       lib/mitsubachi_infra/systemd.rb
       lib/mitsubachi_infra/frontend_env.rb
@@ -55,8 +57,11 @@ module MitsubachiInfra
       templates/env/frontend.env.erb
       templates/systemd/mitsubachi-api.service.erb
       templates/systemd/mitsubachi-jobs.service.erb
+      templates/systemd/mitsubachi-ai-internal.service.erb
+      templates/systemd/mitsubachi-audio-worker.service.erb
       templates/caddy/Caddyfile.erb
       env/config.yml.example
+      env/audio-worker.env.example
       config/local.env.example
     ].freeze
     PACKAGES = %w[
@@ -288,6 +293,8 @@ module MitsubachiInfra
                     remove_default_site: remove_nginx_default_site?)
       install_systemd_unit('mitsubachi-api.service', 'mitsubachi-api.service.erb')
       install_systemd_unit('mitsubachi-worker.service', 'mitsubachi-jobs.service.erb')
+      install_systemd_unit('mitsubachi-ai-internal.service', 'mitsubachi-ai-internal.service.erb')
+      install_systemd_unit('mitsubachi-audio-worker.service', 'mitsubachi-audio-worker.service.erb')
       systemd.daemon_reload
       systemd.enable('mitsubachi-api.service')
       systemd.restart('mitsubachi-api.service')

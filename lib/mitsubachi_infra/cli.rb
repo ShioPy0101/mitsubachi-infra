@@ -3,6 +3,7 @@
 require 'optparse'
 require 'fileutils'
 require 'json'
+require_relative 'audio_worker_environment'
 require_relative 'certbot'
 require_relative 'command_runner'
 require_relative 'configuration'
@@ -67,6 +68,7 @@ module MitsubachiInfra
       when 'deploy' then deploy
       when 'rollback' then rollback
       when 'status' then status
+      when 'ai' then ai
       when 'config' then config
       when 'https' then https
       when 'postgres' then postgres
@@ -149,6 +151,17 @@ module MitsubachiInfra
         else raise ValidationError, 'deploy target must be all, backend, or frontend'
         end
       end
+    end
+
+    def ai
+      source = nil
+      action = @argv.shift
+      OptionParser.new { |parser| parser.on('--env-file PATH') { |path| source = path } }.parse!(@argv)
+      unless action == 'configure' && source && @argv.empty?
+        raise ValidationError, 'usage: mitsubachi-infra ai configure --env-file PATH'
+      end
+
+      locked { AudioWorkerEnvironment.new(runner: @runner, logger: $stderr).configure(source) }
     end
 
     def maintenance
@@ -329,6 +342,7 @@ module MitsubachiInfra
           mitsubachi-infra install [--interactive] [--remove-nginx-default-site]
           mitsubachi-infra bootstrap
           mitsubachi-infra configure
+          mitsubachi-infra ai configure --env-file PATH
 
         Application deployment:
           mitsubachi-infra deploy [all|backend|frontend] [--ref REF]
@@ -400,6 +414,7 @@ module MitsubachiInfra
     end
 
     def root_required?(command, argv)
+      return true if command == 'ai' && argv.first == 'configure'
       return true if %w[install bootstrap configure deploy deploy-backend deploy-frontend redeploy rollback rollback-backend rollback-frontend mail-test smoke-test production-check].include?(command)
       return true if command == 'maintenance' && %w[enable disable].include?(argv.first || 'status')
       return true if command == 'postgres' && %w[wal-archive base-backup].include?(argv.first)
