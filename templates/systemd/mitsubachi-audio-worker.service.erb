@@ -10,6 +10,7 @@ User=mitsubachi-audio
 Group=mitsubachi-audio
 SupplementaryGroups=mitsubachi-ai-internal mitsubachi-files
 Environment=MITSUBACHI_AI_INTERNAL_SOCKET=/run/mitsubachi-ai-internal/ruby.sock
+EnvironmentFile=-<%= MitsubachiInfra::AudioWorkerEnvironment::PATH %>
 ExecStart=/opt/mitsubachi-go/current/audio-worker
 Restart=on-failure
 RestartSec=5s

@@ -83,6 +83,31 @@ sudo mitsubachi-infra rollback backend
 sudo mitsubachi-infra rollback frontend
 ```
 
+## AI ワーカーの設定と起動
+
+AI Gateway を配備し、Ruby の対象リリースと DB マイグレーションを適用してから、[AI 用の専用ユーザー・サービス・Go バイナリを準備](media-previews.md)します。証明書と秘密鍵はホームディレクトリ外に保管し、`mitsubachi-audio` が読める権限を設定します。たとえば `/etc/mitsubachi-ai` を `root:mitsubachi-audio` の `0750`、秘密鍵を同じ所有者・グループの `0640` にします。
+
+初回だけ Infra のチェックアウトで雛形をコピーし、`sudoedit` で実値を入力します。接続先は Rails と同じプライマリ DB です。DB ロールには Go が管理するテーブルのマイグレーションと実行時の読み書きに必要な権限を付与します。値は引用符なしで記入し、DB パスワードの URL 特殊文字はパーセントエンコードします。
+
+```bash
+sudo install -o root -g root -m 0600 env/audio-worker.env.example /root/audio-worker.env
+sudoedit /root/audio-worker.env
+sudo mitsubachi-infra --dry-run ai configure --env-file /root/audio-worker.env
+sudo mitsubachi-infra ai configure --env-file /root/audio-worker.env
+```
+
+`ai configure` は値を表示せず、検証済みの設定を `/etc/mitsubachi/audio-worker.env` に `root:root 0600` で配置します。dry-run は形式を検証します。DB 接続と mTLS の疎通は起動後に確認します。
+
+| いつ | コマンド |
+| --- | --- |
+| 初めて起動する | `sudo systemctl enable --now mitsubachi-audio-worker.service` |
+| DB・Gateway 設定を更新した | `ai configure` の適用後に `sudo systemctl restart mitsubachi-audio-worker.service` |
+| Ruby のリリースを変更した | `sudo systemctl restart mitsubachi-ai-internal.service mitsubachi-audio-worker.service` |
+| 起動状態を調べる | `sudo systemctl status mitsubachi-ai-internal.service mitsubachi-audio-worker.service --no-pager` |
+| 起動エラーを調べる | `sudo journalctl -u mitsubachi-audio-worker.service -n 100 --no-pager` |
+
+最初は検証用の組織・メンバーだけに AI 素材整理を許可し、アップロードから全体補正まで確認します。設定を戻す場合は保管している直前の ENV ファイルを同じコマンドで適用し、ワーカーを再起動します。
+
 ## production-check / doctor
 
 production-check は未登録のサーバー ID を初期登録したうえで、本番 service、Nginx、TLS endpoint、Minecraft port 設定を確認します。設定を書き込む可能性があるため root 権限が必要です。doctor はローカル command availability も併せて確認し、識別情報の初期登録は行いません。

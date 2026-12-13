@@ -24,16 +24,26 @@ Rails API: https://mitsubachi-api.shiosalt.com
 
 Nginx が 80/443 を受け、frontend は `/var/www/mitsubachi-frontend/current/dist` から静的配信し、Rails API は `127.0.0.1:3000` の Puma へ reverse proxy します。Minecraft で使用する TCP `25565` / `25566` は UFW 設定で維持し、用途を変更しません。
 
-詳細:
+## コマンド早見表
 
-```text
-docs/commands.md
-docs/production-deployment.md
-docs/environment-variables.md
-docs/mail-delivery.md
-docs/media-previews.md
-docs/troubleshooting.md
-```
+本番 Ubuntu に SSH 接続して実行します。初回構築・Infra 更新時は、Infra のチェックアウトで `./bin/mitsubachi-infra` を使います。
+
+| やりたいこと | コマンド |
+| --- | --- |
+| 初回構築 | `sudo ./scripts/install_local.sh --interactive` |
+| Infra CLI・Nginx・systemd 設定を更新する | 更新済みのチェックアウトで `sudo ./bin/mitsubachi-infra install` |
+| Ruby API だけ更新する | `sudo mitsubachi-infra deploy backend --ref SHA` |
+| Front だけ更新する | `sudo mitsubachi-infra deploy frontend --ref SHA` |
+| Ruby API と Front をまとめてリリースする | `sudo mitsubachi-infra deploy release --backend-ref RUBY_SHA --frontend-ref FRONT_SHA` |
+| AI ワーカーの DB・Gateway・クライアント証明書設定を反映する | `sudo mitsubachi-infra ai configure --env-file /root/audio-worker.env`。起動・更新は [AI ワーカーの手順](docs/commands.md#ai-ワーカーの設定と起動)を参照 |
+| 稼働状況を調べる | `mitsubachi-infra status`。本番全体の点検は `sudo mitsubachi-infra production-check` |
+| 更新前のアプリ版に戻す | `sudo mitsubachi-infra rollback frontend` または `sudo mitsubachi-infra rollback backend`。DB の復元は別手順 |
+| 本番設定でテストメールを送る | `sudo mitsubachi-infra mail-test --to ADDRESS` |
+| TLS 証明書の状態を確認する | `sudo mitsubachi-infra https status` |
+
+変更前に確認するには、`sudo mitsubachi-infra --dry-run deploy backend --ref SHA` のようにコマンドの前に `--dry-run` を置きます。DB バックアップ、証明書の発行・更新、障害対応は [コマンド詳細](docs/commands.md) を参照してください。
+
+[本番デプロイ](docs/production-deployment.md) · [環境変数](docs/environment-variables.md) · [メール](docs/mail-delivery.md) · [メディア](docs/media-previews.md) · [トラブルシューティング](docs/troubleshooting.md)
 
 ## リポジトリ責務
 
@@ -129,170 +139,6 @@ browser
 ```
 
 Rails/Puma の `127.0.0.1:3000` と PostgreSQL の `5432` は LAN に公開しません。LAN client から見える入口は Nginx の `:80/:443` だけです。
-
-## Ruby CLI
-
-通常運用の入口は Ruby 製 CLI の `mitsubachi-infra` です。Infra CLI は Rails アプリケーションの `Gemfile` や release directory に依存せず、system Ruby と Ruby 標準ライブラリだけで起動します。Rails 用 Ruby/rbenv が壊れていても、状態確認や復旧操作を始められることを優先します。
-
-```bash
-sudo mitsubachi-infra --dry-run install
-sudo mitsubachi-infra install --interactive
-sudo mitsubachi-infra install --interactive --remove-nginx-default-site
-sudo mitsubachi-infra deploy
-sudo mitsubachi-infra deploy backend --ref main
-sudo mitsubachi-infra deploy frontend --ref main
-sudo mitsubachi-infra config show
-sudo mitsubachi-infra doctor frontend
-sudo mitsubachi-infra rollback backend
-sudo mitsubachi-infra rollback frontend
-sudo mitsubachi-infra status
-sudo mitsubachi-infra status --json
-sudo mitsubachi-infra https check
-sudo mitsubachi-infra https enable --staging
-sudo mitsubachi-infra https enable
-sudo mitsubachi-infra https renew
-sudo mitsubachi-infra https status
-```
-
-`--config`と`--dry-run`はcommandより前に置きます。`--dry-run`は`install`、`deploy`、`rollback`、`https enable`などで利用でき、secretは表示しません。初回構築、通常deploy、統合リリース、Infra自身の更新を含む用途別の正規コマンドは[Commands](docs/commands.md)を参照してください。
-
-`install`、`bootstrap`、`configure`、`deploy`、`rollback`、`https enable`、`https renew` は system 領域や service を変更するため root で実行します。非rootで実行した場合は lock 取得前に `error: install must be run as root` のようなCLIエラーで停止します。`help` と `status` はroot必須ではありません。
-
-初回 install は root 権限で OS パッケージ、deploy ユーザー、Node.js、rbenv/Ruby、Nginx、Certbot、systemd unit を整えます。アプリケーションの Git clone、Bundler、Rails task、npm、frontend build は deploy ユーザーで実行します。秘密鍵はリポジトリへ入れず、`/home/deploy/.ssh` に手動配置してください。`known_hosts` は GitHub の SSH host key を非対話で確認できるよう install 時に準備します。
-
-CLI 自身は `bin/mitsubachi-infra` 単体ではなく、実行に必要な `bin/` と `lib/` を `/opt/mitsubachi-infra/releases/<timestamp>/` へ配置し、`/opt/mitsubachi-infra/current` と `/usr/local/bin/mitsubachi-infra` を symlink で切り替えます。再install時も新しいreleaseを作ってからsymlinkを切り替えるため、途中失敗で壊れた `/usr/local/bin/mitsubachi-infra` を残しません。
-
-Node.js は `runtime.node_major` を要求majorとして扱い、既存 `node --version` が要求以上なら再導入しません。不足している場合は NodeSource apt repository から Node.js を導入し、最後に `node --version` と `npm --version` を確認します。Ubuntu標準aptの古い `nodejs/npm` を frontend production build 用の正常状態とは扱いません。
-
-Nginx の `default_server` は IPv4 `:80` と IPv6 `[::]:80` それぞれで 1 つだけ設定できます。Mitsubachi の Nginx テンプレートは通常 `default_server` を付けません。既存 Nginx を使っている環境では、他サービスの default server を維持したまま frontend/API の `server_name` だけを追加します。
-
-Ubuntu 標準の `/etc/nginx/sites-enabled/default` を Mitsubachi 用に無効化したい場合だけ、`--remove-nginx-default-site` または `nginx.remove_default_site: true` を使います。この処理は `/etc/nginx/sites-enabled/default` が symlink の場合にその symlink だけを外します。`/etc/nginx/sites-available/default` の原本や他サービスの Nginx 設定は削除しません。対象が存在しない場合は成功扱いです。
-
-install は変更前に `/etc/nginx/nginx.conf`、`/etc/nginx/conf.d/*`、`/etc/nginx/sites-enabled/*` を調べ、`default_server` の所在、既存 `mitsubachi.conf`、`sites-enabled/default`、初期 `nginx -t` の状態をログへ出します。初期状態で `nginx -t` が失敗している場合は、Mitsubachi の変更を開始せず「既存 Nginx 設定が壊れている」として停止します。
-
-設定更新はバックアップ、`nginx -t`、reload、失敗時復元の順で行い、HTTPS 化に失敗した場合も HTTP challenge 設定を維持します。rollback 後にも `nginx -t` を実行し、rollback が失敗した場合は元のエラーと復元操作の内容を両方表示します。
-
-公開時の段階:
-
-```text
-1. HTTP only 設定を生成し、ACME challenge を公開する
-2. nginx -t に成功した場合だけ Nginx を reload する
-3. Certbot で frontend/API それぞれの証明書を取得または既存証明書を再利用する
-4. 証明書ファイル確認後に HTTPS 設定を生成する
-5. nginx -t に成功した場合だけ reload する
-```
-
-運用確認:
-
-```bash
-sudo nginx -t
-sudo systemctl status nginx
-sudo systemctl status mitsubachi-api
-sudo systemctl status mitsubachi-worker
-sudo journalctl -u mitsubachi-api -n 200 --no-pager
-sudo journalctl -u mitsubachi-worker -n 200 --no-pager
-sudo certbot certificates
-sudo ufw status verbose
-sudo -u deploy ssh -T git@github.com
-sudo -u deploy env HOME=/home/deploy RBENV_ROOT=/home/deploy/.rbenv PATH=/home/deploy/.rbenv/bin:/home/deploy/.rbenv/shims:/usr/local/bin:/usr/bin:/bin bash -lc 'cd /var/www/mitsubachi/current && bundle exec rails runner "puts :ok"'
-```
-
-install 完了確認では `systemctl restart` 直後に固定 sleep せず、内部Puma endpoint `http://127.0.0.1:<rails_port>/api/health/ready` を最大30回、1秒間隔で確認します。public mode の Host は API domain、LAN mode の Host は明示された `server_ip` です。上限まで失敗した場合は `systemctl status mitsubachi-api.service`、`journalctl -u mitsubachi-api.service -n 100`、`ss -ltnp` を表示します。worker は active 判定に失敗した場合に同様に status と journal を表示します。
-
-Nginx 手動復旧:
-
-```bash
-sudo nginx -t
-sudo ls -l /etc/nginx/sites-enabled
-sudo grep -R \"listen .*default_server\" /etc/nginx/nginx.conf /etc/nginx/conf.d /etc/nginx/sites-enabled
-sudo cp -a /etc/nginx/sites-available/mitsubachi.conf.backup.YYYYmmddTHHMMSSZ /etc/nginx/sites-available/mitsubachi.conf
-sudo ln -sfn /etc/nginx/sites-available/mitsubachi.conf /etc/nginx/sites-enabled/mitsubachi.conf
-sudo nginx -t
-sudo systemctl reload nginx
-```
-
-`/etc/nginx/sites-enabled/default` を戻す必要がある場合は、原本が残っていることを確認して symlink だけを再作成します。
-
-```bash
-sudo ln -sfn /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default
-sudo nginx -t
-sudo systemctl reload nginx
-```
-
-環境変数は `/etc/mitsubachi/rails.env` と `/etc/mitsubachi/frontend.env` に分離します。`frontend.env` の `VITE_API_BASE_URL` は Vite の build 時に JavaScript へ埋め込まれるため、frontend deploy は `npm run build` の子プロセスへこの値を明示的に渡します。`frontend.env` を配置するだけでは既存ビルド成果物は変わらないため、変更後は frontend を再デプロイしてください。
-
-`/etc/mitsubachi/frontend.env` は `root:deploy 0640` で管理します。`VITE_` 系は最終的にブラウザへ配信される公開情報です。DB password、Rails master key、secret key base、API secret、証明書秘密鍵、ACME credential は絶対に入れないでください。
-
-本番公開:
-
-```env
-VITE_API_BASE_URL=https://mitsubachi-api.shiosalt.com
-```
-
-LAN内検証:
-
-```env
-VITE_API_BASE_URL=http://192.168.10.151
-```
-
-LAN内で frontend を `http://192.168.10.151` から開く場合、Rails API 側の CORS、Host Authorization、Cookie、CSRF 設定も LAN origin と整合させる必要があります。HTTPS 本番では Secure Cookie、SameSite、CORS 許可 Origin を `https://mitsubachi.shiosalt.com` に合わせて確認してください。
-
-復旧手順:
-
-```bash
-sudoedit /etc/mitsubachi/frontend.env
-# VITE_API_BASE_URL=https://mitsubachi-api.shiosalt.com
-
-sudo mitsubachi-infra config show
-sudo mitsubachi-infra deploy frontend --ref main
-
-curl -I https://mitsubachi.shiosalt.com
-curl -i https://mitsubachi-api.shiosalt.com/api/health/ready
-```
-
-LAN内検証の場合:
-
-```bash
-curl -I http://192.168.10.151
-curl -i -H 'Host: mitsubachi-api.shiosalt.com' http://127.0.0.1/api/health/ready
-```
-
-ブラウザでは強制再読み込みを行ってください。Cloudflare を使っている場合は HTML が古いまま残らないよう cache purge または bypass rule を確認します。
-
-rollback:
-
-```bash
-sudo mitsubachi-infra rollback backend
-sudo mitsubachi-infra rollback frontend
-```
-
-backend rollback は DB migration を戻しません。破壊的 migration の前には database backup を取得してください。
-
-Shell に残している主な処理は `scripts/install_local.sh` の最小 bootstrap だけです。これは root 権限確認、`ruby-full` / `git` / `sudo` の導入、`bin/mitsubachi-infra install` の起動だけを担当します。既存の `deploy_api.sh` などは互換・移行用として残していますが、新しい通常運用は Ruby CLI 側へ移します。
-
-CLI の主な責務:
-
-```text
-lib/mitsubachi_infra/command_runner.rb
-  OS command 実行、dry-run、secret masking、deploy ユーザー実行。
-
-lib/mitsubachi_infra/configuration.rb
-  /etc/mitsubachi/config.yml の読み込みと検証。
-
-lib/mitsubachi_infra/deployment/
-  backend/frontend release deploy と rollback。
-
-lib/mitsubachi_infra/nginx.rb
-  Nginx 設定の生成、安全な適用、validation、reload、失敗時復元。
-
-lib/mitsubachi_infra/certbot.rb
-  HTTP-01 証明書取得、既存証明書再利用、renew 後の Nginx 検証。
-
-lib/mitsubachi_infra/production.rb
-  本番 Ubuntu 上での bootstrap、backend/frontend deploy、rollback、production-check、mail-test。
-```
-
-設定 schema 例は `env/config.yml.example` を参照してください。非秘密の infra 設定は `/etc/mitsubachi/config.yml` に保存します。Rails secret と DB password を含む値は `/etc/mitsubachi/rails.env` に分離します。frontend env には DB password、Rails master key、secret key base、署名鍵、証明書秘密鍵、ACME credential を置かないでください。
 
 ## 正式なディレクトリ設計
 
