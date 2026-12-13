@@ -9,11 +9,12 @@ require_relative 'audio_worker'
 module MitsubachiInfra
   module Deployment
     class HostConfiguration
-      def initialize(config:, runner:, repo_root:, logger: $stderr)
+      def initialize(config:, runner:, repo_root:, logger: $stderr, systemd_root: '/etc/systemd/system')
         @config = config
         @runner = runner
         @repo_root = repo_root
         @logger = logger
+        @systemd_root = systemd_root
       end
 
       def prepare_audio
@@ -55,7 +56,7 @@ module MitsubachiInfra
         unless unit.match?(/\A[[:alnum:]_.@-]+\.service\z/)
           raise ValidationError, 'invalid systemd service name'
         end
-        path = "/etc/systemd/system/#{unit}"
+        path = File.join(@systemd_root, unit)
         content = ERB.new(File.read(File.join(@repo_root, 'templates', 'systemd', template)),
                           trim_mode: '-').result(binding)
         return if File.file?(path) && File.read(path) == content

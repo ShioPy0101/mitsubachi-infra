@@ -29,11 +29,12 @@ module MitsubachiInfra
     API_SERVICE = 'mitsubachi-api.service'
     JOBS_SERVICE = 'mitsubachi-worker.service'
 
-    def initialize(config:, repo_root:, runner:, logger:)
+    def initialize(config:, repo_root:, runner:, logger:, host_configuration: nil)
       @config = config
       @repo_root = repo_root
       @runner = runner
       @logger = logger
+      @host_configuration = host_configuration
     end
 
     def bootstrap
@@ -214,8 +215,8 @@ module MitsubachiInfra
     end
 
     def host_configuration
-      Deployment::HostConfiguration.new(config: @config, runner: @runner, repo_root: @repo_root,
-                                        logger: @logger)
+      @host_configuration ||= Deployment::HostConfiguration.new(config: @config, runner: @runner,
+                                                                 repo_root: @repo_root, logger: @logger)
     end
 
     def create_git_release(root:, repository:, ref:, label:)
