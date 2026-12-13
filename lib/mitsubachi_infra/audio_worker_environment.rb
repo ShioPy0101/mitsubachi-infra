@@ -21,8 +21,7 @@ module MitsubachiInfra
     end
 
     def configure(source)
-      values = read(source)
-      validate!(values)
+      values = validate(source)
       @logger.puts "AI worker environment validated: #{@path} (root:root 0600)"
       return if @runner.dry_run
 
@@ -30,15 +29,22 @@ module MitsubachiInfra
       AtomicWriter.new(runner: @runner).write(@path, content, mode: '0600', backup: false)
     end
 
+    def validate(source)
+      values = read(source)
+      validate!(values)
+      values
+    end
+
+    def snapshot
+      return unless File.exist?(@path) || File.symlink?(@path)
+
+      with_private_file(@path, &:read)
+    end
+
     private
 
     def read(source)
-      File.open(source, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
-        stat = file.stat
-        unless stat.file? && stat.uid == Process.euid && (stat.mode & 0o077).zero? && stat.size <= 16_384
-          raise ValidationError, 'AI environment input must be a private regular file owned by the current user (max 16 KiB)'
-        end
-
+      with_private_file(source) do |file|
         values = {}
         file.each_line.with_index(1) do |line, number|
           line = line.strip
@@ -52,6 +58,16 @@ module MitsubachiInfra
           values[key] = value
         end
         values
+      end
+    end
+
+    def with_private_file(source)
+      File.open(source, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+        stat = file.stat
+        unless stat.file? && stat.uid == Process.euid && (stat.mode & 0o077).zero? && stat.size <= 16_384
+          raise ValidationError, 'AI environment input must be a private regular file owned by the current user (max 16 KiB)'
+        end
+        yield file
       end
     rescue SystemCallError, IOError, ArgumentError
       raise ValidationError, 'could not read AI environment input as a private ENV file'

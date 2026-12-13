@@ -12,6 +12,7 @@ require 'tmpdir'
 require 'uri'
 require_relative 'certbot'
 require_relative 'deploy_user'
+require_relative 'deployment/host_configuration'
 require_relative 'env_templates'
 require_relative 'errors'
 require_relative 'frontend_env'
@@ -49,6 +50,10 @@ module MitsubachiInfra
       configure_ufw
       verify_install
       production_check
+    end
+
+    def verify_server!
+      check_server_id
     end
 
     def deploy(target, backend_ref: nil, frontend_ref: nil)
@@ -141,14 +146,18 @@ module MitsubachiInfra
       release = create_git_release(root: root, repository: app.fetch('repository'), ref: ref || app.fetch('ref'),
                                    label: 'backend')
       previous = current_release(root)
+      audio = Deployment::AudioWorker.new(config: @config, runner: @runner, logger: @logger)
+      restart_audio = audio.active?
       begin
         install_backend(release)
+        host_configuration.apply(backend: true, audio: restart_audio)
         activate(root, release)
         privileged('systemctl', 'restart', API_SERVICE)
         privileged('systemctl', 'restart', JOBS_SERVICE)
         privileged('systemctl', 'is-active', '--quiet', API_SERVICE)
         privileged('systemctl', 'is-active', '--quiet', JOBS_SERVICE)
         check_backend_health!
+        audio.restart if restart_audio
         cleanup(root, keep: app.fetch('keep_releases'), protected_paths: [previous].compact)
       rescue StandardError => deploy_error
         FileUtils.rm_rf(release) unless @runner.dry_run || current_release(root) == release
@@ -162,6 +171,7 @@ module MitsubachiInfra
             privileged('systemctl', 'is-active', '--quiet', API_SERVICE)
             privileged('systemctl', 'is-active', '--quiet', JOBS_SERVICE)
             check_backend_health!
+            audio.restart if restart_audio
           rescue StandardError => rollback_error
             raise Error, "backend deploy failed: #{deploy_error.message}; rollback failed: #{rollback_error.message}"
           end
@@ -175,6 +185,7 @@ module MitsubachiInfra
       app = @config.fetch('frontend')
       release = create_git_release(root: root, repository: app.fetch('repository'), ref: ref || app.fetch('ref'),
                                    label: 'frontend')
+      previous = current_release(root)
       begin
         @runner.deploy('npm', 'ci', config: deploy_config, chdir: release, timeout: 1800)
         env = FrontendEnv.new(config: @config, logger: @logger)
@@ -185,6 +196,7 @@ module MitsubachiInfra
 
         @logger.puts("[SWITCH] frontend current -> #{release}")
         activate(root, release)
+        host_configuration.apply(frontend: true)
         privileged('nginx', '-t')
         privileged('systemctl', 'reload', 'nginx')
         HealthCheck.new(logger: @logger).check!(frontend_health_url, dry_run: @runner.dry_run,
@@ -192,9 +204,18 @@ module MitsubachiInfra
                                                                      allow_redirect: @config.public?)
         cleanup(root, keep: app.fetch('keep_releases'))
       rescue StandardError
+        if previous && current_release(root) == release
+          activate(root, previous)
+          privileged('systemctl', 'reload', 'nginx')
+        end
         FileUtils.rm_rf(release) unless @runner.dry_run || current_release(root) == release
         raise
       end
+    end
+
+    def host_configuration
+      Deployment::HostConfiguration.new(config: @config, runner: @runner, repo_root: @repo_root,
+                                        logger: @logger)
     end
 
     def create_git_release(root:, repository:, ref:, label:)
