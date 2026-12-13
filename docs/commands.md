@@ -85,9 +85,11 @@ sudo mitsubachi-infra rollback frontend
 
 ## AI ワーカーの設定と起動
 
-AI Gateway を配備し、Ruby の対象リリースと DB マイグレーションを適用してから、[AI 用の専用ユーザー・サービス・Go バイナリを準備](media-previews.md)します。証明書と秘密鍵はホームディレクトリ外に保管し、`mitsubachi-audio` が読める権限を設定します。たとえば `/etc/mitsubachi-ai` を `root:mitsubachi-audio` の `0750`、秘密鍵を同じ所有者・グループの `0640` にします。
+AI 専用 Cloudflare アカウントに新しい Gateway を配備し、Ruby の対象リリースと DB マイグレーションを適用してから、[AI 用の専用ユーザー・サービス・Go バイナリを準備](media-previews.md)します。切替前に、直前の Go バイナリと ENV ファイルを root のみ読める場所に保管します。
 
-初回だけ Infra のチェックアウトで雛形をコピーし、`sudoedit` で実値を入力します。接続先は Rails と同じプライマリ DB です。DB ロールには Go が管理するテーブルのマイグレーションと実行時の読み書きに必要な権限を付与します。値は引用符なしで記入し、DB パスワードの URL 特殊文字はパーセントエンコードします。
+初回だけ Infra のチェックアウトで雛形をコピーし、`sudoedit` で実値を入力します。接続先は Rails と同じプライマリ DB です。DB ロールには Go が管理するテーブルのマイグレーションと実行時の読み書きに必要な権限を付与します。移行時は既存の `MITSUBACHI_AI_DATABASE_URL` を維持します。値は引用符なしで記入し、DB パスワードの URL 特殊文字はパーセントエンコードします。
+`MITSUBACHI_AI_GATEWAY_URL` に本番 Gateway の `https://mitsubachi-ai-gateway.<subdomain>.workers.dev`、
+`MITSUBACHI_AI_GATEWAY_TOKEN` に Gateway の Secret と同じ 64 文字の小文字 16 進値を設定します。
 
 ```bash
 sudo install -o root -g root -m 0600 env/audio-worker.env.example /root/audio-worker.env
@@ -96,7 +98,7 @@ sudo mitsubachi-infra --dry-run ai configure --env-file /root/audio-worker.env
 sudo mitsubachi-infra ai configure --env-file /root/audio-worker.env
 ```
 
-`ai configure` は値を表示せず、検証済みの設定を `/etc/mitsubachi/audio-worker.env` に `root:root 0600` で配置します。dry-run は形式を検証します。DB 接続と mTLS の疎通は起動後に確認します。
+`ai configure` は値を表示せず、検証済みの設定を `/etc/mitsubachi/audio-worker.env` に `root:root 0600` で配置します。dry-run は形式を検証します。DB 接続と Gateway 認証は起動後に確認します。
 
 | いつ | コマンド |
 | --- | --- |
@@ -106,7 +108,14 @@ sudo mitsubachi-infra ai configure --env-file /root/audio-worker.env
 | 起動状態を調べる | `sudo systemctl status mitsubachi-ai-internal.service mitsubachi-audio-worker.service --no-pager` |
 | 起動エラーを調べる | `sudo journalctl -u mitsubachi-audio-worker.service -n 100 --no-pager` |
 
-最初は検証用の組織・メンバーだけに AI 素材整理を許可し、アップロードから全体補正まで確認します。設定を戻す場合は保管している直前の ENV ファイルを同じコマンドで適用し、ワーカーを再起動します。
+最初は検証用の組織・メンバーだけに AI 素材整理を許可し、アップロードから全体補正まで確認します。
+
+### 認証情報の更新と復旧
+
+- Gateway の [本番設定手順](https://github.com/ShioPy0101/mitsubachi-ai-gateway#本番運用) に従い、新しいトークンを準備します。計画的な更新では音声ワーカーを停止し、Gateway の Secret を交換してから、`sudoedit /root/audio-worker.env` でトークンを更新します。dry-run と `ai configure` を実行してからサービスを起動します。漏洩時は Gateway 側で旧トークンを先に失効させます。
+- 自宅サーバーのグローバル IPv4・IPv6 アドレスが変わった場合は、Gateway の `GATEWAY_ALLOWED_IPS` を更新して反映します。自宅サーバーから疎通を確認し、古いアドレスを許可リストから削除します。
+- 同じ認証方式の直前の設定に戻す場合は、有効なトークンを含む ENV ファイルを `ai configure` で適用し、再起動します。旧方式へ切り戻す場合は、停止中に直前の Go バイナリと対応する旧 Gateway の ENV ファイルをセットで復元してから起動します。復元する配置ファイルは `root:root 0600` とし、失効済みの資格情報は復元先にも使いません。
+
 
 ## production-check / doctor
 

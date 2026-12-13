@@ -35,7 +35,7 @@ Nginx が 80/443 を受け、frontend は `/var/www/mitsubachi-frontend/current/
 | Ruby API だけ更新する | `sudo mitsubachi-infra deploy backend --ref SHA` |
 | Front だけ更新する | `sudo mitsubachi-infra deploy frontend --ref SHA` |
 | Ruby API と Front をまとめてリリースする | `sudo mitsubachi-infra deploy release --backend-ref RUBY_SHA --frontend-ref FRONT_SHA` |
-| AI ワーカーの DB・Gateway・クライアント証明書設定を反映する | `sudo mitsubachi-infra ai configure --env-file /root/audio-worker.env`。起動・更新は [AI ワーカーの手順](docs/commands.md#ai-ワーカーの設定と起動)を参照 |
+| AI ワーカーの DB・Gateway URL・Bearer トークン設定を反映する | `sudo mitsubachi-infra ai configure --env-file /root/audio-worker.env`。起動・更新は [AI ワーカーの手順](docs/commands.md#ai-ワーカーの設定と起動)を参照 |
 | 稼働状況を調べる | `mitsubachi-infra status`。本番全体の点検は `sudo mitsubachi-infra production-check` |
 | 更新前のアプリ版に戻す | `sudo mitsubachi-infra rollback frontend` または `sudo mitsubachi-infra rollback backend`。DB の復元は別手順 |
 | 本番設定でテストメールを送る | `sudo mitsubachi-infra mail-test --to ADDRESS` |
