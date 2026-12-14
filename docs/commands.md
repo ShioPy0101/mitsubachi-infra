@@ -83,15 +83,61 @@ sudo mitsubachi-infra rollback backend
 sudo mitsubachi-infra rollback frontend
 ```
 
+## AI ワーカーの設定と起動
+
+アプリケーションの本番反映は Infra CLI から実行します。Ruby と Front を含む全サービスの反映は `deploy all`、バージョンを個別指定する場合は `deploy release --backend-ref RUBY_SHA --frontend-ref FRONT_SHA --go-ref GO_SHA` を使います。`deploy backend`、`deploy frontend`、`deploy audio-worker` は個別に反映します。従来の `deploy release` から `--go-ref` を省くと Ruby と Front のみを更新します。
+
+全サービスの反映は Ruby の依存解決・Front と Go のビルドを先に完了させ、次に Ruby・Go の順で DB を更新します。切替後に systemd と Nginx の設定を反映し、サービス状態と既存の本番スモークを検証します。失敗時は直前のアプリと引き継いだ AI ENV に戻し、マイグレーション済みの DB は維持します。初期構築では、Go リポジトリの `go.mod` に対応する Go と FFmpeg を利用できるようにし、既存の [ストレージ設定](media-previews.md) を済ませます。
+
+Cloudflare Workers は独立した配備先です。Gateway の `Deploy Gateway` と `cf-workers` Environment が Worker コード・Cloudflare側のSecretを管理します。Gatewayに変更があるときは、その配備と検証を済ませてから対応するサーバー側のリリースを行います。各リポジトリの CI はテストとビルド検証を担当します。
+
+初回だけ Infra のチェックアウトで雛形をコピーし、`sudoedit` で実値を入力します。接続先は Rails と同じプライマリ DB です。DB ロールには Go が管理するテーブルのマイグレーションと実行時の読み書きに必要な権限を付与します。移行時は既存の `MITSUBACHI_AI_DATABASE_URL` を維持します。値は引用符なしで記入し、DB パスワードの URL 特殊文字はパーセントエンコードします。
+`MITSUBACHI_AI_GATEWAY_URL` に本番 Gateway の `https://mitsubachi-ai-gateway.<subdomain>.workers.dev`、
+`MITSUBACHI_AI_GATEWAY_TOKEN` に Gateway の Secret と同じ 64 文字の小文字 16 進値を設定します。
+
+```bash
+sudo install -o root -g root -m 0600 env/audio-worker.env.example /root/audio-worker.env
+sudoedit /root/audio-worker.env
+sudo mitsubachi-infra --dry-run deploy audio-worker --go-ref GO_SHA --audio-env-file /root/audio-worker.env
+sudo mitsubachi-infra deploy audio-worker --go-ref GO_SHA --audio-env-file /root/audio-worker.env
+```
+
+更新する AI ENV を指定すると、Infra は値を表示せず、成功時に `/etc/mitsubachi/audio-worker.env` に `root:root 0600` で反映します。省略時は既存ファイルを使います。Rails と Front の既存管理ファイルも引き継ぎます。Go の単独デプロイは、対応する Ruby と Rails のマイグレーションが適用済みの環境で実行します。Go が管理する DB マイグレーションと内部 Unix socket の疎通は Infra が検証します。Cloudflare の Bearer 認証は自宅回線から確認してください。
+
+最初は検証用の組織・メンバーだけに AI 素材整理を許可し、アップロードから全体補正まで確認します。
+
+### 認証情報の更新と復旧
+
+- Gateway の [本番設定手順](https://github.com/ShioPy0101/mitsubachi-ai-gateway#本番運用) に従い、新しいトークンを準備します。計画的な更新では音声ワーカーを停止し、Gateway の Secret を交換してから、`sudoedit /root/audio-worker.env` でトークンを更新します。dry-run と `ai configure` を実行してからサービスを起動します。漏洩時は Gateway 側で旧トークンを先に失効させます。
+- 自宅サーバーのグローバル IPv4・IPv6 アドレスが変わった場合は、Gateway の `GATEWAY_ALLOWED_IPS` を更新して反映します。自宅サーバーから疎通を確認し、古いアドレスを許可リストから削除します。
+- 同じ認証方式の直前の設定に戻す場合は、有効なトークンを含む ENV ファイルを `ai configure` で適用し、再起動します。旧方式へ切り戻す場合は、停止中に直前の Go バイナリと対応する旧 Gateway の ENV ファイルをセットで復元してから起動します。復元する配置ファイルは `root:root 0600` とし、失効済みの資格情報は復元先にも使いません。
+
+### 切替と切り戻しの判定
+
+1. 本番相当の検証用DBで旧版のスキーマからGoの追加マイグレーションを適用し、全体補正を実行します。同じDBを旧バイナリでも起動し、既存の取得・完了経路が動作することを確認します。
+2. 推論を停止した検証用Gatewayで自宅のIPv4・IPv6から認証を確認します。許可外回線からの拒否、旧トークン失効、新トークンの認証成功も確認します。有効化後はテストジョブで予算・日次枠を確認します。
+3. 切替前は新規ジョブを抑え、実行中の分割・分析・全体補正と予約状態を確認します。音声workerを停止し、新バイナリと `ai configure` で配置した新ENVをセットで反映します。検証用組織のジョブで完了・失敗・監査表示を確認してから受付を再開します。
+4. 切り戻し時もworkerを停止し、旧バイナリと対応する旧Gateway・旧ENVをセットで戻します。DBスキーマは維持し、旧バイナリで未処理ジョブを取得できることを確認します。通信断や停止時に推論済みか不明なジョブは、利用量と監査を確認してから個別に再実行します。
+
+新旧Cloudflareアカウントの予算カウンターは独立しています。確認時は使用するGatewayを一つに絞ります。旧トークンを含む失効済みのENVやGatewayバージョンは復元対象から外します。
+
+
 ## production-check / doctor
 
-production-check は本番 service、Nginx、TLS endpoint、Minecraft port 設定を確認します。doctor はローカル command availability も併せて確認します。
+production-check は未登録のサーバー ID を初期登録したうえで、本番 service、Nginx、TLS endpoint、Minecraft port 設定を確認します。設定を書き込む可能性があるため root 権限が必要です。doctor はローカル command availability も併せて確認し、識別情報の初期登録は行いません。
 
 ```bash
 sudo mitsubachi-infra production-check
 mitsubachi-infra doctor
 mitsubachi-infra doctor frontend
 mitsubachi-infra config show
+```
+
+既存環境で `server.server_id is required` が出ていた場合、infra の更新後に `sudo mitsubachi-infra production-check` を実行すると初期登録できます。手動の UUID 発行・config 編集は不要です。まだ PATH 上の CLI を更新していない場合は、更新したリポジトリで次を実行できます。この確認処理はサービスを再起動しません。
+
+```bash
+sudo ./bin/mitsubachi-infra --config /etc/mitsubachi/config.yml --dry-run production-check
+sudo ./bin/mitsubachi-infra --config /etc/mitsubachi/config.yml production-check
 ```
 
 ## https

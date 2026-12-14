@@ -35,6 +35,10 @@ server {
         proxy_set_header Host $host;
     }
 
+    location ^~ /internal/ai/ {
+        return 404;
+    }
+
     location /api/ {
         access_log /var/log/nginx/mitsubachi_upload_access.jsonl mitsubachi_upload_json if=$mitsubachi_is_upload_request;
         set $mitsubachi_maintenance "";

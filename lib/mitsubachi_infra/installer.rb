@@ -8,6 +8,7 @@ require 'securerandom'
 require 'time'
 require 'yaml'
 require_relative 'atomic_writer'
+require_relative 'audio_worker_environment'
 require_relative 'certbot'
 require_relative 'deploy_user'
 require_relative 'env_templates'
@@ -16,6 +17,7 @@ require_relative 'nginx'
 require_relative 'node_runtime'
 require_relative 'postgresql'
 require_relative 'ruby_runtime'
+require_relative 'server_identity'
 require_relative 'systemd'
 
 module MitsubachiInfra
@@ -29,13 +31,17 @@ module MitsubachiInfra
       lib/mitsubachi_infra.rb
       lib/mitsubachi_infra/cli.rb
       lib/mitsubachi_infra/installer.rb
+      lib/mitsubachi_infra/audio_worker_environment.rb
       lib/mitsubachi_infra/nginx.rb
       lib/mitsubachi_infra/systemd.rb
       lib/mitsubachi_infra/frontend_env.rb
       lib/mitsubachi_infra/health_check.rb
       lib/mitsubachi_infra/lock.rb
+      lib/mitsubachi_infra/server_identity.rb
       lib/mitsubachi_infra/rails_command.rb
       lib/mitsubachi_infra/deployment/database_backup.rb
+      lib/mitsubachi_infra/deployment/audio_worker.rb
+      lib/mitsubachi_infra/deployment/host_configuration.rb
       lib/mitsubachi_infra/deployment/diagnostics.rb
       lib/mitsubachi_infra/deployment/maintenance.rb
       lib/mitsubachi_infra/deployment/migration.rb
@@ -54,13 +60,18 @@ module MitsubachiInfra
       templates/systemd/mitsubachi-demo-api.service.erb
       templates/systemd/mitsubachi-api.service.erb
       templates/systemd/mitsubachi-jobs.service.erb
+      templates/systemd/mitsubachi-ai-internal.service.erb
+      templates/systemd/mitsubachi-audio-worker.service.erb
       templates/caddy/Caddyfile.erb
       env/config.yml.example
+      env/audio-worker.env.example
       config/local.env.example
     ].freeze
     PACKAGES = %w[
       git curl ca-certificates build-essential postgresql postgresql-contrib
       nginx ufw certbot python3-certbot-nginx ruby-full rsync jq
+      autoconf bison patch pkg-config libssl-dev libyaml-dev zlib1g-dev
+      libreadline-dev libffi-dev libgmp-dev libpq-dev
     ].freeze
 
     def initialize(config:, runner:, repo_root:, input: $stdin, output: $stderr, cli_root: CLI_ROOT, cli_link: CLI_LINK,
@@ -84,6 +95,7 @@ module MitsubachiInfra
       NodeRuntime.new(config: @config, runner: @runner).ensure!
       DeployUser.new(config: @config, runner: @runner).ensure!
       save_config_if_changed
+      ServerIdentity.new(config: @config, runner: @runner, logger: @output).ensure!
       RubyRuntime.new(config: @config, runner: @runner).ensure!
       cli_result = install_cli
       return cli_result if cli_result[:reexec]
@@ -284,6 +296,8 @@ module MitsubachiInfra
                     remove_default_site: remove_nginx_default_site?)
       install_systemd_unit('mitsubachi-api.service', 'mitsubachi-api.service.erb')
       install_systemd_unit('mitsubachi-worker.service', 'mitsubachi-jobs.service.erb')
+      install_systemd_unit('mitsubachi-ai-internal.service', 'mitsubachi-ai-internal.service.erb')
+      install_systemd_unit('mitsubachi-audio-worker.service', 'mitsubachi-audio-worker.service.erb')
       install_systemd_unit('mitsubachi-demo-api.service', 'mitsubachi-demo-api.service.erb') if @config.demo_enabled?
       systemd.daemon_reload
       systemd.enable('mitsubachi-api.service')

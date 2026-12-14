@@ -9,7 +9,9 @@ require_relative '../frontend_env'
 require_relative '../health_check'
 require_relative '../lock'
 require_relative '../rails_command'
+require_relative '../ruby_runtime'
 require_relative 'database_backup'
+require_relative 'audio_worker'
 require_relative 'diagnostics'
 require_relative 'maintenance'
 require_relative 'migration'
@@ -24,7 +26,8 @@ module MitsubachiInfra
   module Deployment
     class Release
       def initialize(config:, runner:, logger: $stderr, health: nil, preflight: nil, smoke_tester: nil,
-                     maintenance: nil, database_backup: nil, migration: nil, diagnostics: nil, lock: nil)
+                     maintenance: nil, database_backup: nil, migration: nil, diagnostics: nil, lock: nil,
+                     audio_worker: nil, host_configuration: nil)
         @config = config
         @runner = runner
         @logger = logger
@@ -39,19 +42,22 @@ module MitsubachiInfra
         @migration = migration || Migration.new(rails_command: @rails, runner: runner)
         @diagnostics = diagnostics || Diagnostics.new(config: config, runner: runner, logger: logger)
         @lock = lock || proc { |&block| Lock.with(&block) }
+        @audio_worker = audio_worker || AudioWorker.new(config: config, runner: runner, logger: logger)
+        @host_configuration = host_configuration
       end
 
-      def deploy(backend_ref:, frontend_ref:)
+      def deploy(backend_ref:, frontend_ref:, go_ref: nil, audio_env_file: nil)
         preflight_started = Time.now
         begin
           @preflight.check!(backend_ref: backend_ref, frontend_ref: frontend_ref, dry_run: @runner.dry_run)
+          @audio_worker.validate!(ref: go_ref, env_file: audio_env_file) if go_ref
         rescue StandardError => error
           save_preflight_failure(backend_ref, frontend_ref, preflight_started, error) unless @runner.dry_run
           raise
         end
         release_id = generate_release_id
         @logger.puts("[RELEASE] candidate release_id=#{release_id}")
-        return dry_run(release_id, backend_ref, frontend_ref) if @runner.dry_run
+        return dry_run(release_id, backend_ref, frontend_ref, go_ref: go_ref) if @runner.dry_run
 
         report = ReleaseReport.new(release_id: release_id, root: release_config.fetch('backup_root'),
                                    backend_ref: backend_ref, frontend_ref: frontend_ref)
@@ -60,7 +66,10 @@ module MitsubachiInfra
         @runner.run('install', '-d', '-o', 'root', '-g', @config.fetch('deploy').fetch('user'), '-m', '0770',
                     report.directory)
         begin
-          @lock.call { execute_locked(report, backend_ref: backend_ref, frontend_ref: frontend_ref) }
+          @lock.call do
+            execute_locked(report, backend_ref: backend_ref, frontend_ref: frontend_ref,
+                           go_ref: go_ref, audio_env_file: audio_env_file)
+          end
         rescue StandardError => error
           if report.data[:status] == 'running'
             report.finish(status: 'failed', failed_step: 'deployment_lock', error: error.message,
@@ -71,18 +80,19 @@ module MitsubachiInfra
         report.data
       end
 
-      def dry_run(release_id, backend_ref, frontend_ref)
+      def dry_run(release_id, backend_ref, frontend_ref, go_ref: nil)
         report = ReleaseReport.new(release_id: release_id, root: release_config.fetch('backup_root'),
                                    backend_ref: backend_ref, frontend_ref: frontend_ref, dry_run: true)
-        planned_steps.each { |step| @logger.puts("[DRY-RUN] release step: #{step}") }
+        planned_steps(go_ref: go_ref).each { |step| @logger.puts("[DRY-RUN] release step: #{step}") }
         report.finish(status: 'dry_run')
         report.data
       end
 
       private
 
-      def execute_locked(report, backend_ref:, frontend_ref:)
-        state = { migration_started: false, switched: false, previous_backend: nil, previous_frontend: nil }
+      def execute_locked(report, backend_ref:, frontend_ref:, go_ref:, audio_env_file:)
+        state = { migration_started: false, switched: false, previous_backend: nil, previous_frontend: nil,
+                  audio_was_active: @audio_worker.active? }
         smoke_credentials = nil
         begin
           run_step(report, 'maintenance_enable') do
@@ -103,6 +113,14 @@ module MitsubachiInfra
             frontend_release, revision = prepare_frontend(report.data.fetch(:release_id), frontend_ref)
             report.assign(frontend_revision: revision)
           end
+          if go_ref
+            run_step(report, 'go_prepare') do
+              audio_release, revision = @audio_worker.prepare(ref: go_ref, env_file: audio_env_file,
+                                                              release_id: report.data.fetch(:release_id))
+              state[:audio_release] = audio_release
+              report.assign(go_revision: revision)
+            end
+          end
           run_step(report, 'pre_migration_snapshot') do
             output = report.path('pre_migration_counts.json')
             @migration.snapshot!(release: backend_release, output: output)
@@ -117,6 +135,12 @@ module MitsubachiInfra
             @migration.verify!(release: backend_release, output: path)
             report.merge(:migration, verification_succeeded: true, report_path: path)
           end
+          if go_ref
+            run_step(report, 'go_migration') do
+              @host_configuration.prepare_audio
+              @audio_worker.migrate(state.fetch(:audio_release), env_file: audio_env_file)
+            end
+          end
           run_step(report, 'smoke_credentials') do
             smoke_credentials = report.path('.smoke-test-credentials.json')
             task = release_config.fetch('smoke_test').fetch('credentials_task')
@@ -128,8 +152,21 @@ module MitsubachiInfra
             report.assign(previous_backend_release_id: release_basename(state[:previous_backend]),
                           previous_frontend_release_id: release_basename(state[:previous_frontend]))
             switch_pair!(backend_release, frontend_release, state)
+            if go_ref
+              state[:audio_rollback], state[:previous_audio] = @audio_worker.activate(
+                state.fetch(:audio_release), env_file: audio_env_file
+              )
+            end
           end
-          run_step(report, 'service_restart') { restart_services }
+          if @host_configuration
+            run_step(report, 'host_configuration') do
+              @host_configuration.apply(backend: true, frontend: true, audio: !!go_ref)
+            end
+          end
+          run_step(report, 'service_restart') do
+            restart_services
+            @audio_worker.restart if go_ref || state[:audio_was_active]
+          end
           run_step(report, 'nginx_reload') { reload_nginx }
           run_step(report, 'readiness_health_check') do
             result = health_check(report.path('health_check_report.json'))
@@ -145,6 +182,7 @@ module MitsubachiInfra
             report.merge(:smoke_test, succeeded: true, report_path: path)
           end
           run_step(report, 'maintenance_disable') do
+            @audio_worker.enable if go_ref
             @maintenance.disable
             report.merge(:maintenance, disabled_at: Time.now.iso8601)
           end
@@ -219,6 +257,9 @@ module MitsubachiInfra
 
       def prepare_backend(release_id, ref)
         release, sha = checkout_release(backend_root, @config.fetch('backend').fetch('repository'), ref, release_id)
+        runtime = RubyRuntime.new(config: @config, runner: @runner)
+        runtime.ensure!(release: release)
+        runtime.ensure_bundler!(release: release)
         @runner.deploy('bundle', 'config', 'set', '--local', 'deployment', 'true', config: @config, chdir: release)
         @runner.deploy('bundle', 'config', 'set', '--local', 'without', 'development test', config: @config,
                                                                                               chdir: release)
@@ -289,7 +330,13 @@ module MitsubachiInfra
         @logger.puts('[ROLLBACK] restoring backend and frontend current symlinks; DB is not changed')
         backend_manager.activate(state[:previous_backend]) if state[:previous_backend]
         frontend_manager.activate(state[:previous_frontend]) if state[:previous_frontend]
+        state[:audio_rollback]&.call
         restart_services(allow_failure: true)
+        if state[:audio_rollback]
+          @audio_worker.recover(state[:previous_audio], was_active: state[:audio_was_active])
+        elsif state[:audio_was_active]
+          @audio_worker.restart
+        end
         reload_nginx(allow_failure: true)
         health_check(nil, expected_statuses: %w[ready ok])
         report.assign(application_rollback: 'succeeded')
@@ -330,12 +377,17 @@ module MitsubachiInfra
       def cleanup_releases(state)
         backend_manager.cleanup(protected_paths: [state[:previous_backend]].compact)
         frontend_manager.cleanup(protected_paths: [state[:previous_frontend]].compact)
+        @audio_worker.cleanup(state[:previous_audio]) if state[:audio_release]
       end
 
-      def planned_steps
-        %w[maintenance_enable database_backup backend_prepare frontend_prepare pre_migration_snapshot
-           database_migration migration_verification smoke_credentials release_switch service_restart nginx_reload
-           readiness_health_check smoke_test maintenance_disable]
+      def planned_steps(go_ref:)
+        %w[maintenance_enable database_backup backend_prepare frontend_prepare] +
+          (go_ref ? %w[go_prepare] : []) +
+          %w[pre_migration_snapshot database_migration migration_verification] +
+          (go_ref ? %w[go_migration] : []) +
+          %w[smoke_credentials release_switch] +
+          (@host_configuration ? %w[host_configuration] : []) +
+          %w[service_restart nginx_reload readiness_health_check smoke_test maintenance_disable]
       end
 
       def step_outputs(name)

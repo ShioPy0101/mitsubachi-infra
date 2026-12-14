@@ -1,0 +1,26 @@
+[Unit]
+Description=Mitsubachi internal AI API
+After=mitsubachi-api.service
+ConditionPathExists=<%= @config.fetch("paths").fetch("rails_root") %>/current/config/ai_internal.ru
+
+[Service]
+Type=simple
+User=<%= @config.fetch("server").fetch("deploy_user") %>
+Group=mitsubachi-ai-internal
+SupplementaryGroups=<%= @config.fetch("server").fetch("deploy_user") %>
+EnvironmentFile=<%= @config.fetch("paths").fetch("rails_env") %>
+WorkingDirectory=<%= @config.fetch("paths").fetch("rails_root") %>/current
+Environment=RAILS_ENV=production
+Environment=RACK_ENV=production
+Environment=RBENV_ROOT=/home/<%= @config.fetch("server").fetch("deploy_user") %>/.rbenv
+Environment=MITSUBACHI_AI_INTERNAL_SOCKET=/run/mitsubachi-ai-internal/ruby.sock
+RuntimeDirectory=mitsubachi-ai-internal
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/env -u RBENV_VERSION -u RBENV_DIR /home/<%= @config.fetch("server").fetch("deploy_user") %>/.rbenv/shims/bundle exec puma -C config/puma_ai_internal.rb config/ai_internal.ru
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

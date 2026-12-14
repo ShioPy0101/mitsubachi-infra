@@ -12,6 +12,7 @@ require 'tmpdir'
 require 'uri'
 require_relative 'certbot'
 require_relative 'deploy_user'
+require_relative 'deployment/host_configuration'
 require_relative 'env_templates'
 require_relative 'errors'
 require_relative 'frontend_env'
@@ -20,6 +21,7 @@ require_relative 'nginx'
 require_relative 'node_runtime'
 require_relative 'rails_command'
 require_relative 'ruby_runtime'
+require_relative 'server_identity'
 require_relative 'systemd'
 
 module MitsubachiInfra
@@ -27,11 +29,12 @@ module MitsubachiInfra
     API_SERVICE = 'mitsubachi-api.service'
     JOBS_SERVICE = 'mitsubachi-worker.service'
 
-    def initialize(config:, repo_root:, runner:, logger:)
+    def initialize(config:, repo_root:, runner:, logger:, host_configuration: nil)
       @config = config
       @repo_root = repo_root
       @runner = runner
       @logger = logger
+      @host_configuration = host_configuration
     end
 
     def bootstrap
@@ -48,6 +51,10 @@ module MitsubachiInfra
       configure_ufw
       verify_install
       production_check
+    end
+
+    def verify_server!
+      check_server_id
     end
 
     def deploy(target, backend_ref: nil, frontend_ref: nil)
@@ -78,8 +85,8 @@ module MitsubachiInfra
       end
     end
 
-    def production_check
-      check_server_id unless @runner.dry_run
+    def production_check(register_identity: true)
+      check_server_id(allow_create: register_identity) unless @runner.dry_run && !register_identity
       @logger.puts('[LOCAL] Running on production host')
       @logger.puts("[LOCAL] Deploy user: #{success?('id', deploy_user) ? 'ok' : 'missing'}")
       @logger.puts("[LOCAL] Nginx active: #{if privileged_success?('systemctl', 'is-active', '--quiet',
@@ -111,7 +118,7 @@ module MitsubachiInfra
       @logger.puts("[LOCAL] Ruby: #{RUBY_VERSION}")
       @logger.puts("[LOCAL] Git: #{success?('git', '--version') ? 'ok' : 'missing'}")
       @logger.puts("[LOCAL] Nginx: #{success?('which', 'nginx') ? 'ok' : 'missing'}")
-      production_check
+      production_check(register_identity: false)
     end
 
     def doctor_frontend
@@ -140,21 +147,35 @@ module MitsubachiInfra
       release = create_git_release(root: root, repository: app.fetch('repository'), ref: ref || app.fetch('ref'),
                                    label: 'backend')
       previous = current_release(root)
+      audio = Deployment::AudioWorker.new(config: @config, runner: @runner, logger: @logger)
+      restart_audio = audio.active?
       begin
         install_backend(release)
+        host_configuration.apply(backend: true, audio: restart_audio)
         activate(root, release)
         privileged('systemctl', 'restart', API_SERVICE)
         privileged('systemctl', 'restart', JOBS_SERVICE)
         privileged('systemctl', 'is-active', '--quiet', API_SERVICE)
         privileged('systemctl', 'is-active', '--quiet', JOBS_SERVICE)
-        HealthCheck.new(logger: @logger).check!(backend_health_url, dry_run: @runner.dry_run, host: @config.health_host)
+        check_backend_health!
+        audio.restart if restart_audio
         cleanup(root, keep: app.fetch('keep_releases'), protected_paths: [previous].compact)
-      rescue StandardError
+      rescue StandardError => deploy_error
         FileUtils.rm_rf(release) unless @runner.dry_run || current_release(root) == release
         if previous && current_release(root) == release
-          activate(root, previous)
-          privileged('systemctl', 'restart', API_SERVICE, allow_failure: true)
-          privileged('systemctl', 'restart', JOBS_SERVICE, allow_failure: true)
+          begin
+            # systemd の WorkingDirectory=current により、旧 .ruby-version と Gem に同時に戻る。
+            # 片方の復旧失敗でももう片方の再起動は試み、両サービスの復旧を検査する。
+            activate(root, previous)
+            privileged('systemctl', 'restart', API_SERVICE, allow_failure: true)
+            privileged('systemctl', 'restart', JOBS_SERVICE, allow_failure: true)
+            privileged('systemctl', 'is-active', '--quiet', API_SERVICE)
+            privileged('systemctl', 'is-active', '--quiet', JOBS_SERVICE)
+            check_backend_health!
+            audio.restart if restart_audio
+          rescue StandardError => rollback_error
+            raise Error, "backend deploy failed: #{deploy_error.message}; rollback failed: #{rollback_error.message}"
+          end
         end
         raise
       end
@@ -165,6 +186,7 @@ module MitsubachiInfra
       app = @config.fetch('frontend')
       release = create_git_release(root: root, repository: app.fetch('repository'), ref: ref || app.fetch('ref'),
                                    label: 'frontend')
+      previous = current_release(root)
       begin
         @runner.deploy('npm', 'ci', config: deploy_config, chdir: release, timeout: 1800)
         env = FrontendEnv.new(config: @config, logger: @logger)
@@ -175,6 +197,7 @@ module MitsubachiInfra
 
         @logger.puts("[SWITCH] frontend current -> #{release}")
         activate(root, release)
+        host_configuration.apply(frontend: true)
         privileged('nginx', '-t')
         privileged('systemctl', 'reload', 'nginx')
         HealthCheck.new(logger: @logger).check!(frontend_health_url, dry_run: @runner.dry_run,
@@ -182,9 +205,18 @@ module MitsubachiInfra
                                                                      allow_redirect: @config.public?)
         cleanup(root, keep: app.fetch('keep_releases'))
       rescue StandardError
+        if previous && current_release(root) == release
+          activate(root, previous)
+          privileged('systemctl', 'reload', 'nginx')
+        end
         FileUtils.rm_rf(release) unless @runner.dry_run || current_release(root) == release
         raise
       end
+    end
+
+    def host_configuration
+      @host_configuration ||= Deployment::HostConfiguration.new(config: @config, runner: @runner,
+                                                                 repo_root: @repo_root, logger: @logger)
     end
 
     def create_git_release(root:, repository:, ref:, label:)
@@ -203,6 +235,8 @@ module MitsubachiInfra
 
     def install_backend(release)
       ensure_required_rails_env!
+      # Ruby ビルド・Gem 導入・Rails 起動検査は current と稼働中の Puma に触れる前に完了させる。
+      RubyRuntime.new(config: deploy_config, runner: @runner).ensure!(release: release)
       install_bundler(release)
       @runner.deploy('bundle', 'config', 'set', '--local', 'deployment', 'true', config: deploy_config, chdir: release)
       @runner.deploy('bundle', 'config', 'set', '--local', 'without', 'development test', config: deploy_config,
@@ -221,22 +255,15 @@ module MitsubachiInfra
     end
 
     def install_bundler(release)
-      lock = File.join(release, 'Gemfile.lock')
-      return unless File.exist?(lock)
-
-      version = File.readlines(lock).each_cons(2).find { |a, _b| a.strip == 'BUNDLED WITH' }&.last&.strip
-      return if version.to_s.empty?
-
-      return if @runner.deploy('gem', 'list', '--installed', '--exact', 'bundler', '--version', version,
-                               config: deploy_config, allow_failure: true).success?
-
-      @runner.deploy('gem', 'install', 'bundler', '--version', version, '--no-document', config: deploy_config)
+      RubyRuntime.new(config: deploy_config, runner: @runner).ensure_bundler!(release: release)
     end
 
     def install_packages
       privileged('apt-get', 'update', timeout: 1800)
       privileged('apt-get', 'install', '-y', 'git', 'curl', 'ca-certificates', 'build-essential', 'ruby-full',
                  'postgresql-client', 'nginx', 'ufw', 'certbot', 'python3-certbot-nginx', 'rsync',
+                 'autoconf', 'bison', 'patch', 'pkg-config', 'libssl-dev', 'libyaml-dev', 'zlib1g-dev',
+                 'libreadline-dev', 'libffi-dev', 'libgmp-dev', 'libpq-dev',
                  timeout: 1800)
     end
 
@@ -322,7 +349,7 @@ module MitsubachiInfra
       privileged('nginx', '-t')
       privileged('systemctl', 'is-active', '--quiet', API_SERVICE)
       privileged('systemctl', 'is-active', '--quiet', JOBS_SERVICE)
-      HealthCheck.new(logger: @logger).check!(backend_health_url, dry_run: @runner.dry_run, host: @config.health_host)
+      check_backend_health!
       nginx_health_url = "http://127.0.0.1#{@config.fetch('backend').fetch('health_path')}/ready"
       privileged('curl', '-fsS', '-H', "Host: #{@config.health_host}", nginx_health_url)
       privileged('ss', '-ltn')
@@ -339,15 +366,15 @@ module MitsubachiInfra
     end
 
     def check_server_id(allow_create: false)
+      if allow_create
+        return ServerIdentity.new(config: @config, runner: @runner, logger: @logger).ensure!
+      end
+
       expected = @config.fetch('server')['server_id'].to_s
       raise ValidationError, 'server.server_id is required' if expected.empty?
 
       path = @config.fetch('paths').fetch('server_id')
       actual = File.exist?(path) ? File.read(path).strip : ''
-      if actual.empty? && allow_create
-        atomic_write(path, "#{expected}\n", owner: 'root', group: 'root', mode: '0644')
-        return
-      end
       return if actual == expected
 
       raise ValidationError,
@@ -379,6 +406,10 @@ module MitsubachiInfra
 
     def frontend_health_host
       @config.public? ? @config.frontend_host : nil
+    end
+
+    def check_backend_health!
+      HealthCheck.new(logger: @logger).check!(backend_health_url, dry_run: @runner.dry_run, host: @config.health_host)
     end
 
     def backend_health_url

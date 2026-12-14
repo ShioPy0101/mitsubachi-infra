@@ -27,6 +27,78 @@ require 'mitsubachi_infra/rails_command'
 require 'mitsubachi_infra/systemd'
 
 class MitsubachiInfraTest < Minitest::Test
+  def test_ai環境の検証と秘密値を表示しない配置
+    Dir.mktmpdir do |dir|
+      example = File.join(ROOT, 'env/audio-worker.env.example')
+      source = File.join(dir, 'input.env')
+      destination = File.join(dir, 'audio-worker.env')
+      token = 'ac' * 32
+      content = File.read(example).sub('REPLACE_PASSWORD', 'private%23value')
+                                  .sub('REPLACE_WITH_64_LOWERCASE_HEX_CHARACTERS', token)
+      File.write(source, content, perm: 0o600)
+      runner = RecordingRunner.new(dry_run: true)
+      logger = StringIO.new
+      environment = MitsubachiInfra::AudioWorkerEnvironment.new(runner: runner, logger: logger, path: destination)
+
+      environment.configure(source)
+      refute_path_exists destination
+      assert_empty runner.commands
+
+      runner.dry_run = false
+      environment.configure(source)
+      installed = File.read(destination)
+      assert_equal 0o600, File.stat(destination).mode & 0o777
+      assert_includes installed, 'private%23value'
+      assert_includes installed, "MITSUBACHI_AI_GATEWAY_TOKEN=#{token}"
+      refute_includes logger.string, 'private%23value'
+      refute_includes logger.string, token
+      assert_includes runner.commands, ['chown', 'root:root', destination]
+
+      File.open(source, 'a') { |file| file.puts 'DEVKIT_GATEWAY_TOKEN=private-value' }
+      error = assert_raises(MitsubachiInfra::ValidationError) { environment.configure(source) }
+      refute_includes error.message, 'private-value'
+      assert_equal installed, File.read(destination)
+    end
+  end
+
+  def test_ai環境は未設定と不正なトークンと旧証明書設定を拒否する
+    Dir.mktmpdir do |dir|
+      source = File.join(dir, 'input.env')
+      example = File.read(File.join(ROOT, 'env/audio-worker.env.example'))
+      token_line = example.lines.find { |line| line.start_with?('MITSUBACHI_AI_GATEWAY_TOKEN=') }
+      logger = StringIO.new
+      environment = MitsubachiInfra::AudioWorkerEnvironment.new(runner: RecordingRunner.new(dry_run: true),
+                                                                logger: logger)
+      [
+        example.delete_suffix(token_line),
+        example.sub(token_line, "MITSUBACHI_AI_GATEWAY_TOKEN=secret-invalid\n"),
+        example.sub(token_line, "MITSUBACHI_AI_GATEWAY_TOKEN=#{'a' * 64}\n") +
+          "MITSUBACHI_AI_CLIENT_CERT=/private/legacy.pem\n"
+      ].each do |input|
+        File.write(source, input, perm: 0o600)
+        error = assert_raises(MitsubachiInfra::ValidationError) { environment.configure(source) }
+        refute_includes error.message, 'secret-invalid'
+        refute_includes error.message, '/private/legacy.pem'
+      end
+      assert_empty logger.string
+    end
+  end
+
+  def test_ai環境は共有ファイルとシンボリックリンクを拒否する
+    Dir.mktmpdir do |dir|
+      source = File.join(dir, 'input.env')
+      link = File.join(dir, 'link.env')
+      File.write(source, File.read(File.join(ROOT, 'env/audio-worker.env.example')), perm: 0o644)
+      File.symlink(source, link)
+      environment = MitsubachiInfra::AudioWorkerEnvironment.new(runner: RecordingRunner.new(dry_run: true),
+                                                                logger: StringIO.new)
+
+      assert_raises(MitsubachiInfra::ValidationError) { environment.configure(source) }
+      File.chmod(0o600, source)
+      assert_raises(MitsubachiInfra::ValidationError) { environment.configure(link) }
+    end
+  end
+
   class RecordingRunner
     attr_reader :commands
     attr_accessor :dry_run
@@ -1178,7 +1250,7 @@ class MitsubachiInfraTest < Minitest::Test
       File.write(path, <<~ENV)
         # public value, not a secret
 
-        VITE_API_BASE_URL=  https://mitsubachi-api.shiosalt.com  
+        VITE_API_BASE_URL=  https://mitsubachi-api.shiosalt.com#{'  '}
       ENV
 
       assert_equal({ 'VITE_API_BASE_URL' => 'https://mitsubachi-api.shiosalt.com' },
@@ -1321,7 +1393,7 @@ class MitsubachiInfraTest < Minitest::Test
     assert_equal 0, MitsubachiInfra::CLI.new(['help'], repo_root: ROOT).run
 
     assert_includes stdout.string, 'mitsubachi-infra [--config PATH] [--dry-run] COMMAND [OPTIONS]'
-    assert_includes stdout.string, 'mitsubachi-infra deploy [all|backend|frontend] [--ref REF]'
+    assert_includes stdout.string, 'mitsubachi-infra deploy [all|backend|frontend|audio-worker] [--ref REF]'
     assert_includes stdout.string, 'Global options must precede COMMAND'
     refute_includes stdout.string, 'mitsubachi-infra deploy-backend'
     refute_includes stdout.string, 'mitsubachi-infra rollback-backend'
@@ -1894,7 +1966,7 @@ class MitsubachiInfraTest < Minitest::Test
       cli_root = File.join(dir, 'opt', 'mitsubachi-infra')
       cli_link = File.join(dir, 'bin', 'mitsubachi-infra')
       FileUtils.mkdir_p(File.dirname(cli_link))
-      config = MitsubachiInfra::Configuration.new('/missing', data: config_data(
+      config = MitsubachiInfra::Configuration.new(File.join(dir, 'config.yml'), data: config_data(
         'deployment_mode' => 'lan',
         'server_ip' => '192.168.10.151',
         'paths' => {
@@ -1905,6 +1977,7 @@ class MitsubachiInfraTest < Minitest::Test
           'server_id' => File.join(dir, 'etc', 'server-id')
         }
       ))
+      File.write(config.path, config.data.to_yaml)
 
       result = without_self_update_marker do
         MitsubachiInfra::Installer.new(config: config, runner: NodeRunner.new(node_stdout: 'v22.0.0'), repo_root: ROOT,
@@ -1915,6 +1988,9 @@ class MitsubachiInfraTest < Minitest::Test
       assert_equal cli_link, result[:executable]
       assert File.symlink?(File.join(cli_root, 'current'))
       assert_equal File.realpath(File.join(cli_root, 'current')), result[:release]
+      id = File.read(config.fetch('paths').fetch('server_id')).strip
+      assert_equal id, YAML.safe_load_file(config.path).dig('server', 'server_id')
+      refute_empty id
     end
   end
 
@@ -1926,7 +2002,7 @@ class MitsubachiInfraTest < Minitest::Test
       MitsubachiInfra::Installer.new(config: production_config(dir), runner: RecordingRunner.new,
                                      repo_root: ROOT, cli_root: cli_root, cli_link: cli_link).send(:install_cli)
       release = File.realpath(File.join(cli_root, 'current'))
-      config = MitsubachiInfra::Configuration.new('/missing', data: config_data(
+      config = MitsubachiInfra::Configuration.new(File.join(dir, 'config.yml'), data: config_data(
         'deployment_mode' => 'lan',
         'server_ip' => '192.168.10.151',
         'paths' => {
@@ -1943,6 +2019,7 @@ class MitsubachiInfraTest < Minitest::Test
           }
         }
       ))
+      File.write(config.path, config.data.to_yaml)
       runner = NodeRunner.new(node_stdout: 'v22.0.0')
 
       result = with_self_update_marker do
@@ -1953,6 +2030,9 @@ class MitsubachiInfraTest < Minitest::Test
       assert_equal false, result[:reexec]
       assert_equal release, File.realpath(File.join(cli_root, 'current'))
       assert_includes runner.commands, ['nginx', '-t']
+      id = File.read(config.fetch('paths').fetch('server_id')).strip
+      assert_equal id, YAML.safe_load_file(config.path).dig('server', 'server_id')
+      refute_empty id
     end
   end
 

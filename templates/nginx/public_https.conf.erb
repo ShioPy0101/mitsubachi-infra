@@ -106,6 +106,10 @@ server {
         proxy_set_header Host $host;
     }
 
+    location ^~ /internal/ai/ {
+        return 404;
+    }
+
     location / {
         set $mitsubachi_maintenance "";
         if (-f <%= config.fetch("release").fetch("maintenance_flag") %>) { set $mitsubachi_maintenance enabled; }
