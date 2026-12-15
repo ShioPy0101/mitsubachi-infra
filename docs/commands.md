@@ -89,9 +89,11 @@ sudo mitsubachi-infra rollback frontend
 
 全サービスの反映は Ruby の依存解決・Front と Go のビルドを先に完了させ、次に Ruby・Go の順で DB を更新します。切替後に systemd と Nginx の設定を反映し、サービス状態と既存の本番スモークを検証します。失敗時は直前のアプリと引き継いだ AI ENV に戻し、マイグレーション済みの DB は維持します。初期構築では、Go リポジトリの `go.mod` に対応する Go と FFmpeg を利用できるようにし、既存の [ストレージ設定](media-previews.md) を済ませます。
 
-Cloudflare Workers は独立した配備先です。Gateway の `Deploy Gateway` と `cf-workers` Environment が Worker コード・Cloudflare側のSecretを管理します。Gatewayに変更があるときは、その配備と検証を済ませてから対応するサーバー側のリリースを行います。各リポジトリの CI はテストとビルド検証を担当します。
+Cloudflare Workers は独立した配備先です。Gateway の `Deploy Gateway` と `cf-workers` Environment が Worker コード・Cloudflare側のSecretを管理します。Gatewayに変更があるときは、その配備と検証を済ませてから対応するサーバー側のリリースを行います。ただし、Gatewayの新しい失敗コードを扱う版の音声ワーカーを先に配備する必要がある変更では、各PRに記載された順序に従います。
 
-初回だけ Infra のチェックアウトで雛形をコピーし、`sudoedit` で実値を入力します。接続先は Rails と同じプライマリ DB です。DB ロールには Go が管理するテーブルのマイグレーションと実行時の読み書きに必要な権限を付与します。移行時は既存の `MITSUBACHI_AI_DATABASE_URL` を維持します。値は引用符なしで記入し、DB パスワードの URL 特殊文字はパーセントエンコードします。
+外部AIの利用枠はGatewayの `cf-workers` Environment の Variable `PROVIDER_LIMITS`（プロバイダー・モデルごとのRPM・TPM・RPDなど）で設定し、Gatewayの利用枠台帳が送信前に確保します。金額による上限はありません。値は各プロバイダーで実際に割り当てられている枠を確認して設定します（GeminiはGoogle Cloudプロジェクト単位、Workers AIはアカウント単位で、互いに独立しています）。サーバー側に上限の設定項目はありません。各リポジトリの CI はテストとビルド検証を担当します。
+
+初回だけ Infra のチェックアウトで雛形をコピーし、`sudoedit` で実値を入力します。接続先は Rails と同じプライマリ DB です。DB ロールには Go が管理するテーブルのマイグレーションと実行時の読み書きに必要な権限を付与します。Go が作成する `ai_provider_quota_status` は Rails がシステム管理画面の表示に読み取るため、Rails の DB ロールにも SELECT 権限が必要です（同じロールで運用している場合は追加作業なし）。移行時は既存の `MITSUBACHI_AI_DATABASE_URL` を維持します。値は引用符なしで記入し、DB パスワードの URL 特殊文字はパーセントエンコードします。
 `MITSUBACHI_AI_GATEWAY_URL` に本番 Gateway の `https://mitsubachi-ai-gateway.<subdomain>.workers.dev`、
 `MITSUBACHI_AI_GATEWAY_TOKEN` に Gateway の Secret と同じ 64 文字の小文字 16 進値を設定します。
 
@@ -115,11 +117,11 @@ sudo mitsubachi-infra deploy audio-worker --go-ref GO_SHA --audio-env-file /root
 ### 切替と切り戻しの判定
 
 1. 本番相当の検証用DBで旧版のスキーマからGoの追加マイグレーションを適用し、全体補正を実行します。同じDBを旧バイナリでも起動し、既存の取得・完了経路が動作することを確認します。
-2. 推論を停止した検証用Gatewayで自宅のIPv4・IPv6から認証を確認します。許可外回線からの拒否、旧トークン失効、新トークンの認証成功も確認します。有効化後はテストジョブで予算・日次枠を確認します。
+2. 推論を停止した検証用Gatewayで自宅のIPv4・IPv6から認証を確認します。許可外回線からの拒否、旧トークン失効、新トークンの認証成功も確認します。有効化後はテストジョブで利用枠の使用量と待機・再開を確認します。
 3. 切替前は新規ジョブを抑え、実行中の分割・分析・全体補正と予約状態を確認します。音声workerを停止し、新バイナリと `ai configure` で配置した新ENVをセットで反映します。検証用組織のジョブで完了・失敗・監査表示を確認してから受付を再開します。
 4. 切り戻し時もworkerを停止し、旧バイナリと対応する旧Gateway・旧ENVをセットで戻します。DBスキーマは維持し、旧バイナリで未処理ジョブを取得できることを確認します。通信断や停止時に推論済みか不明なジョブは、利用量と監査を確認してから個別に再実行します。
 
-新旧Cloudflareアカウントの予算カウンターは独立しています。確認時は使用するGatewayを一つに絞ります。旧トークンを含む失効済みのENVやGatewayバージョンは復元対象から外します。
+新旧Cloudflareアカウントの利用枠台帳は独立しています。確認時は使用するGatewayを一つに絞ります。旧トークンを含む失効済みのENVやGatewayバージョンは復元対象から外します。
 
 
 ## production-check / doctor
