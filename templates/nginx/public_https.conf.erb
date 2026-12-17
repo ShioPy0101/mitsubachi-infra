@@ -35,8 +35,12 @@ server {
 
     location @local_smoke_frontend {
         add_header Cache-Control "no-cache";
-        error_page 404 =200 /index.html;
-        try_files $uri $uri/ =404;
+        try_files $uri @local_smoke_index;
+    }
+
+    location @local_smoke_index {
+        add_header Cache-Control "no-cache";
+        rewrite ^ /index.html break;
     }
 }
 
