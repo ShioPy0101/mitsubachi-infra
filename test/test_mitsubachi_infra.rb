@@ -2439,7 +2439,10 @@ class MitsubachiInfraTest < Minitest::Test
     assert_includes rendered, "        # multi_accept on;\n"
     assert_includes rendered, "        gzip on;\n"
     assert_includes rendered, "        ssl_protocols TLSv1 TLSv1.1 TLSv1.2 TLSv1.3;\n"
-    assert_includes rendered, "        include /etc/nginx/conf.d/*.conf;\n        include /etc/nginx/sites-enabled/*;\n"
+    assert_includes rendered, "        include /etc/nginx/conf.d/*.conf;\n"
+    assert_includes rendered, "        include /etc/nginx/sites-enabled/*;\n"
+    assert_operator rendered.index('include /etc/nginx/conf.d/*.conf;'), :<,
+                    rendered.index('access_log /var/log/nginx/access.log mitsubachi_access;')
     assert_includes rendered, "        error_log /var/log/nginx/error.log info;\n"
   end
 

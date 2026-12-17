@@ -1,6 +1,17 @@
+map $request_uri $mitsubachi_request_path {
+  ~^/organization-invitations/ /organization-invitations/[FILTERED];
+  ~^/api/v1/organization_invitations/ /api/v1/organization_invitations/[FILTERED];
+  ~^(?<mitsubachi_path>[^?]*) $mitsubachi_path;
+  default $uri;
+}
+
+log_format mitsubachi_access
+  '$remote_addr [$time_local] "$request_method $mitsubachi_request_path $server_protocol" '
+  '$status $body_bytes_sent';
+
 log_format mitsubachi_diagnostic
   '$remote_addr [$time_local] '
-  '"$request" '
+  '"$request_method $mitsubachi_request_path $server_protocol" '
   'status=$status '
   'upstream_status="$upstream_status" '
   'request_length=$request_length '

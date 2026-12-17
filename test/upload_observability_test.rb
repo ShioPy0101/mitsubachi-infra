@@ -13,9 +13,19 @@ class UploadObservabilityTest < Minitest::Test
     assert_includes logging, 'map $http_x_upload_session_id $mitsubachi_upload_session_id'
     assert_includes logging, '"~^[0-9a-fA-F]{8}'
     assert_includes logging, '"uri":"$uri"'
-    refute_includes logging, '$request_uri'
+    refute_includes logging.split('log_format mitsubachi_upload_json').last, '$request_uri'
     refute_includes logging, '$http_authorization'
     refute_includes logging, '$http_cookie'
+  end
+
+  def test_nginx_access_logs_use_only_the_redacted_request_path
+    logging = File.read(File.join(ROOT, 'templates/nginx/conf.d/mitsubachi-logging.conf.erb'))
+    config = File.read(File.join(ROOT, 'templates/nginx/nginx.conf.erb'))
+    assert_includes logging, '~^(?<mitsubachi_path>[^?]*) $mitsubachi_path'
+    assert_includes logging, '/organization-invitations/[FILTERED]'
+    assert_equal 2, logging.scan('$request_method $mitsubachi_request_path $server_protocol').size
+    refute_includes logging, '$http_referer'
+    assert_includes config, 'access_log /var/log/nginx/access.log mitsubachi_access;'
   end
 
   def test_capture_script_has_signal_cleanup_and_missing_command_fallback
