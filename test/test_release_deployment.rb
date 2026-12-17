@@ -179,6 +179,22 @@ class ReleaseDeploymentTest < Minitest::Test
     end
   end
 
+  class GithubRecorder
+    attr_reader :calls
+
+    def initialize(raise_error: false)
+      @raise_error = raise_error
+      @calls = []
+    end
+
+    def record(components:, release_id:)
+      @calls << [components, release_id]
+      raise MitsubachiInfra::Error, 'github down' if @raise_error
+
+      components.map { |name, item| { component: name, sha: item[:sha], status: 'recorded' } }
+    end
+  end
+
   class Diagnostics
     attr_reader :calls
 
@@ -251,14 +267,16 @@ class ReleaseDeploymentTest < Minitest::Test
   end
 
   def build_release(backup: Backup.new, migration: Migration.new, health: Health.new, smoke: Smoke.new,
-                    diagnostics: Diagnostics.new, dry_run: false, audio: nil, host: nil)
+                    diagnostics: Diagnostics.new, dry_run: false, audio: nil, host: nil,
+                    github: GithubRecorder.new)
     runner = Runner.new(dry_run: dry_run)
     maintenance = MitsubachiInfra::Deployment::Maintenance.new(path: @maintenance_path, runner: runner,
                                                                logger: StringIO.new)
     release = TestRelease.new(config: @config, runner: runner, logger: StringIO.new, preflight: Preflight.new,
                               database_backup: backup, migration: migration, health: health,
                               smoke_tester: smoke, diagnostics: diagnostics, maintenance: maintenance,
-                              lock: proc { |&block| block.call }, audio_worker: audio, host_configuration: host)
+                              lock: proc { |&block| block.call }, audio_worker: audio, host_configuration: host,
+                              github_deployments: github)
     [release, runner]
   end
 
@@ -394,6 +412,48 @@ class ReleaseDeploymentTest < Minitest::Test
     assert_includes migration.calls, :prepare_smoke_credentials
     refute File.exist?(File.join(@backup_root, result.fetch(:release_id), '.smoke-test-credentials.json'))
     assert_equal({ status: ['ready'] }, health.calls.fetch(0).last.fetch(:expected_json))
+  end
+
+  def test_全工程成功時はbackendとfrontendのコミットをGitHubへ記録する
+    github = GithubRecorder.new
+    release, = build_release(github: github)
+    result = deploy(release)
+
+    assert_equal 'succeeded', result.fetch(:status)
+    components, release_id = github.calls.fetch(0)
+    assert_equal result.fetch(:release_id), release_id
+    assert_equal %w[backend frontend], components.keys
+    assert_equal 'a' * 40, components.fetch('backend').fetch(:sha)
+    assert_equal 'b' * 40, components.fetch('frontend').fetch(:sha)
+    assert_equal %w[recorded recorded], result.fetch(:github_deployments).map { |r| r[:status] }
+  end
+
+  def test_Goを含むリリースではaudio_workerも記録する
+    github = GithubRecorder.new
+    release, = build_release(github: github, audio: AudioWorker.new, host: Host.new)
+    release.deploy(backend_ref: 'main', frontend_ref: 'main', go_ref: 'main')
+
+    components, = github.calls.fetch(0)
+    assert_equal 'go-sha', components.fetch('audio_worker').fetch(:sha)
+    assert_match(/mitsubachi-go/, components.fetch('audio_worker').fetch(:repository))
+  end
+
+  def test_GitHub記録が失敗してもリリースは成功する
+    release, = build_release(github: GithubRecorder.new(raise_error: true))
+    result = deploy(release)
+
+    assert_equal 'succeeded', result.fetch(:status)
+    refute File.exist?(@maintenance_path)
+  end
+
+  def test_リリース失敗時とdry_runではGitHubへ記録しない
+    github = GithubRecorder.new
+    release, = build_release(github: github, smoke: Smoke.new(fail: true))
+    assert_raises(MitsubachiInfra::Error) { deploy(release) }
+    dry, = build_release(github: github, dry_run: true)
+    deploy(dry)
+
+    assert_empty github.calls
   end
 
   def test_dry_runではリリースの副作用が発生しない

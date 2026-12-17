@@ -13,6 +13,7 @@ require_relative '../ruby_runtime'
 require_relative 'database_backup'
 require_relative 'audio_worker'
 require_relative 'diagnostics'
+require_relative 'github_deployments'
 require_relative 'maintenance'
 require_relative 'migration'
 require_relative 'preflight'
@@ -26,7 +27,7 @@ module MitsubachiInfra
     class Release
       def initialize(config:, runner:, logger: $stderr, health: nil, preflight: nil, smoke_tester: nil,
                      maintenance: nil, database_backup: nil, migration: nil, diagnostics: nil, lock: nil,
-                     audio_worker: nil, host_configuration: nil)
+                     audio_worker: nil, host_configuration: nil, github_deployments: nil)
         @config = config
         @runner = runner
         @logger = logger
@@ -43,6 +44,7 @@ module MitsubachiInfra
         @lock = lock || proc { |&block| Lock.with(&block) }
         @audio_worker = audio_worker || AudioWorker.new(config: config, runner: runner, logger: logger)
         @host_configuration = host_configuration
+        @github_deployments = github_deployments
       end
 
       def deploy(backend_ref:, frontend_ref:, go_ref: nil, audio_env_file: nil)
@@ -185,6 +187,7 @@ module MitsubachiInfra
             @maintenance.disable
             report.merge(:maintenance, disabled_at: Time.now.iso8601)
           end
+          record_github_deployments(report, backend_ref: backend_ref, frontend_ref: frontend_ref, go_ref: go_ref)
           cleanup_releases(state)
           report.finish(status: 'succeeded', exit_code: 0)
         rescue StandardError => error
@@ -199,6 +202,25 @@ module MitsubachiInfra
         ensure
           FileUtils.rm_f(smoke_credentials) if smoke_credentials
         end
+      end
+
+      # 全工程の成功後にだけ記録する。記録の失敗はリリース結果を変えない。
+      def record_github_deployments(report, backend_ref:, frontend_ref:, go_ref:)
+        components = {
+          'backend' => { repository: @config.fetch('backend').fetch('repository'),
+                         sha: report.data[:backend_revision], ref: backend_ref },
+          'frontend' => { repository: @config.fetch('frontend').fetch('repository'),
+                          sha: report.data[:frontend_revision], ref: frontend_ref }
+        }
+        if go_ref
+          components['audio_worker'] = { repository: @config.fetch('audio_worker').fetch('repository'),
+                                         sha: report.data[:go_revision], ref: go_ref }
+        end
+        recorder = @github_deployments || GithubDeployments.new(config: @config, logger: @logger)
+        report.assign(github_deployments: recorder.record(components: components,
+                                                          release_id: report.data.fetch(:release_id)))
+      rescue StandardError => e
+        @logger.puts("[GITHUB] WARN could not record deployments: #{e.message}")
       end
 
       def save_preflight_failure(backend_ref, frontend_ref, started, error)
