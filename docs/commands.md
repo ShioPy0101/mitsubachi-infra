@@ -73,6 +73,39 @@ sudo mitsubachi-infra --dry-run deploy release --backend-ref <commit-or-tag> --f
 sudo mitsubachi-infra deploy release --backend-ref <commit-or-tag> --frontend-ref <commit-or-tag>
 ```
 
+### GitHub Deploymentへの記録
+
+デプロイが成功すると、配置したコミットを各アプリのGitHubリポジトリ（`mitsubachi-ruby`・`mitsubachi-front`・`mitsubachi-go`）へ Deployment（Environment: `production`）として記録します。GitHubのリポジトリ画面の「Deployments」や `production` Environment から、いま本番にあるコミットを確認できます。
+
+| コマンド | 記録対象 |
+| --- | --- |
+| `deploy` / `deploy release` | backend・frontend（`--go-ref` 指定時や `deploy` の既定ではGoも） |
+| `deploy backend` / `deploy-backend` | backend |
+| `deploy frontend` / `deploy-frontend` | frontend |
+| `deploy audio-worker` | Go |
+
+- 失敗したデプロイ、dry-run、rollbackは記録しません。
+- 記録はデプロイ完了後の付帯処理です。GitHub API の失敗やトークン未配置ではデプロイを失敗にせず、`[GITHUB] WARN` を出力して続行します。統合リリースでは結果を `release.json` の `github_deployments` に残します。
+- 新しい成功記録が作られると、同じEnvironmentの古い記録はGitHub側で自動的に inactive になります。
+
+#### トークンの準備（初回のみ・リリース用Ubuntu）
+
+GitHubで fine-grained personal access token を作成します。
+
+- Repository access: `mitsubachi-ruby`・`mitsubachi-front`・`mitsubachi-go` のみ
+- Repository permissions: `Deployments` を Read and write（他の権限は付けない）
+
+deploy key（読み取り専用）とは別の資格情報です。Contents の書き込み権限は不要で、ブランチやタグへの push はできません。
+
+```bash
+sudo install -d -o root -g root -m 0755 /etc/mitsubachi
+sudo install -o root -g root -m 0600 /dev/null /etc/mitsubachi/github-deployments-token
+sudoedit /etc/mitsubachi/github-deployments-token   # トークン1行だけを書く
+sudo stat -c '%U:%G %a' /etc/mitsubachi/github-deployments-token   # root:root 600
+```
+
+トークンファイルが group / other から読める場合は使わずにスキップします。記録を止めたい場合は `/etc/mitsubachi/config.yml` で `github_deployments.enabled: false` にします。トークンの有効期限が切れると記録だけが止まるため、期限前に同じ手順で差し替えます。
+
 ## rollback
 
 直前の release へ `current` symlink を戻します。backend rollback は DB migration を戻しません。
