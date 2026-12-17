@@ -53,6 +53,19 @@ class ReleaseRubyDeploymentTest < Minitest::Test
     end
   end
 
+  class GithubRecorder
+    attr_reader :calls
+
+    def initialize
+      @calls = []
+    end
+
+    def record(components:, release_id:)
+      @calls << [components, release_id]
+      []
+    end
+  end
+
   class Production < MitsubachiInfra::Production
     attr_accessor :candidate, :health
 
@@ -89,6 +102,7 @@ class ReleaseRubyDeploymentTest < Minitest::Test
     File.write(File.join(@old, '.ruby-version'), '3.4.9')
     File.write(File.join(@new, '.ruby-version'), '3.4.11')
     File.write(File.join(@new, 'Gemfile.lock'), "BUNDLED WITH\n   2.6.9\n")
+    File.write(File.join(@new, 'REVISION'), "#{'c' * 40}\n")
     File.symlink(@old, File.join(@dir, 'current'))
     # アプリ環境を読み取る必要のない fake。実在の rails.env は参照しない。
     env = File.join(@dir, 'rails.env')
@@ -102,7 +116,8 @@ class ReleaseRubyDeploymentTest < Minitest::Test
       systemd_root: File.join(@dir, 'systemd')
     )
     @production = Production.new(config: @config, repo_root: File.expand_path('..', __dir__),
-                                 runner: @runner, logger: StringIO.new, host_configuration: host)
+                                 runner: @runner, logger: StringIO.new, host_configuration: host,
+                                 github_deployments: (@github = GithubRecorder.new))
     @production.candidate = @new
     @health = Health.new
     @production.health = @health
@@ -141,6 +156,22 @@ class ReleaseRubyDeploymentTest < Minitest::Test
       refute options.fetch(:env, {}).key?('RBENV_DIR')
     end
     refute commands.any? { |argv| argv[0, 2] == %w[rbenv global] }
+  end
+
+  def test_backend単体デプロイ成功時は配置したコミットをGitHubへ記録する
+    deploy
+    components, release_id = @github.calls.fetch(0)
+    assert_equal 'new', release_id
+    backend = components.fetch('backend')
+    assert_equal 'c' * 40, backend.fetch(:sha)
+    assert_equal 'main', backend.fetch(:ref)
+    assert_match(/mitsubachi-ruby/, backend.fetch(:repository))
+  end
+
+  def test_backend単体デプロイ失敗時はGitHubへ記録しない
+    @health.failures = 1
+    assert_raises(MitsubachiInfra::Error) { deploy }
+    assert_empty @github.calls
   end
 
   def test_restart_failure_restores_old_release_and_ruby

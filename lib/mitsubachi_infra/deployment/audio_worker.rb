@@ -3,6 +3,7 @@
 require 'tmpdir'
 require_relative '../audio_worker_environment'
 require_relative '../errors'
+require_relative 'github_deployments'
 require_relative 'release_manager'
 
 module MitsubachiInfra
@@ -13,8 +14,10 @@ module MitsubachiInfra
       SOCKET = '/run/mitsubachi-ai-internal/ruby.sock'
       ROOT = '/opt/mitsubachi-go'
 
-      def initialize(config:, runner:, logger: $stderr, root: ROOT, env_path: AudioWorkerEnvironment::PATH)
+      def initialize(config:, runner:, logger: $stderr, root: ROOT, env_path: AudioWorkerEnvironment::PATH,
+                     github_deployments: nil)
         @config = config
+        @github_deployments = github_deployments
         @runner = runner
         @logger = logger
         @env_path = env_path
@@ -121,7 +124,7 @@ module MitsubachiInfra
       end
 
       def deploy_release(ref:, env_file:, host:)
-        release, = prepare(ref: ref, env_file: env_file)
+        release, sha = prepare(ref: ref, env_file: env_file)
         return if @runner.dry_run
 
         was_active = active?
@@ -138,6 +141,7 @@ module MitsubachiInfra
           raise
         end
         cleanup(previous_release)
+        record_github_deployment(release, sha, ref)
       end
 
       def cleanup(previous_release)
@@ -145,6 +149,16 @@ module MitsubachiInfra
       end
 
       private
+
+      # 単体デプロイ成功後の付帯処理。記録の失敗でデプロイを失敗扱いにしない。
+      def record_github_deployment(release, sha, ref)
+        recorder = @github_deployments || GithubDeployments.new(config: @config, logger: @logger)
+        recorder.record(components: { 'audio_worker' => { repository: settings.fetch('repository'), sha: sha,
+                                                          ref: ref } },
+                        release_id: File.basename(release))
+      rescue StandardError => e
+        @logger.puts("[GITHUB] WARN could not record audio_worker deployment: #{e.message}")
+      end
 
       def settings
         @config.fetch('audio_worker')

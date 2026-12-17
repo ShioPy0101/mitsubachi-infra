@@ -9,6 +9,7 @@ ROOT = File.expand_path('..', __dir__) unless defined?(ROOT)
 $LOAD_PATH.unshift(File.join(ROOT, 'lib')) unless $LOAD_PATH.include?(File.join(ROOT, 'lib'))
 
 require 'mitsubachi_infra/configuration'
+require 'mitsubachi_infra/deployment/audio_worker'
 require 'mitsubachi_infra/deployment/github_deployments'
 
 class GithubDeploymentsTest < Minitest::Test
@@ -145,5 +146,60 @@ class GithubDeploymentsTest < Minitest::Test
       MitsubachiInfra::Configuration.new('/missing', data: base.merge('github_deployments' => { 'token_file' => 'relative' }))
     end
     assert MitsubachiInfra::Configuration.new('/missing', data: base)
+  end
+
+  class Recorder
+    attr_reader :calls
+
+    def initialize
+      @calls = []
+    end
+
+    def record(components:, release_id:)
+      @calls << [components, release_id]
+      []
+    end
+  end
+
+  class StubAudioWorker < MitsubachiInfra::Deployment::AudioWorker
+    attr_accessor :fail_restart
+
+    def prepare(**) = ['/opt/mitsubachi-go/releases/rel-go', 'd' * 40]
+    def active? = false
+    def migrate(*, **) = nil
+    def activate(*, **) = [proc {}, nil]
+    def restart = (raise MitsubachiInfra::Error, 'restart failed' if fail_restart)
+    def enable = nil
+    def recover(*, **) = nil
+    def cleanup(*) = nil
+  end
+
+  class Host
+    def prepare_audio; end
+    def apply(**); end
+  end
+
+  class Runner
+    def dry_run = false
+  end
+
+  def build_audio(recorder)
+    StubAudioWorker.new(config: MitsubachiInfra::Configuration.new('/missing', validate: false),
+                        runner: Runner.new, logger: @logger, root: @root,
+                        env_path: File.join(@root, 'audio.env'), github_deployments: recorder)
+  end
+
+  def test_Go単体デプロイ成功時はaudio_workerのコミットを記録し失敗時は記録しない
+    recorder = Recorder.new
+    build_audio(recorder).deploy_release(ref: 'main', env_file: nil, host: Host.new)
+    components, release_id = recorder.calls.fetch(0)
+    assert_equal 'rel-go', release_id
+    assert_equal 'd' * 40, components.fetch('audio_worker').fetch(:sha)
+
+    failing = Recorder.new
+    audio = build_audio(failing)
+    audio.fail_restart = true
+    assert_raises(MitsubachiInfra::Error) { audio.deploy_release(ref: 'main', env_file: nil, host: Host.new) }
+    assert_empty failing.calls
   end
 end
