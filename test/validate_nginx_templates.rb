@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'fileutils'
+require 'net/http'
 require 'open3'
 require 'tmpdir'
 
@@ -32,6 +33,44 @@ def replace_runtime_paths(content, directory, certificate, certificate_key)
     .gsub(/listen \[::\]:80(?=[ ;])/, 'listen [::]:18080')
     .gsub(/listen 443(?=[ ;])/, 'listen 18443')
     .gsub(/listen \[::\]:443(?=[ ;])/, 'listen [::]:18443')
+end
+
+# デプロイのヘルスチェックと同じく、127.0.0.1 から front の Host で 80 番へ要求し、
+# サーバー内の確認用経路が index.html を 200 で返すことを確かめる。
+def verify_local_frontend_health(nginx_binary, config, directory, site)
+  frontend_root = File.join(config.fetch('paths').fetch('frontend_root'), 'current',
+                            config.fetch('frontend').fetch('output_directory'))
+  served_root = File.join(directory, 'frontend')
+  FileUtils.mkdir_p(File.join(served_root, 'assets'))
+  File.write(File.join(served_root, 'index.html'), 'mitsubachi-index')
+  File.write(File.join(served_root, 'assets', 'app.js'), 'mitsubachi-asset')
+  File.write(File.join(directory, 'site.conf'), site.gsub(frontend_root, served_root))
+  log = File.join(directory, 'nginx-runtime.log')
+  pid = Process.spawn(nginx_binary, '-e', 'stderr', '-c', File.join(directory, 'nginx.conf'), '-p', directory,
+                      '-g', 'daemon off;', out: log, err: log)
+  begin
+    { '/' => 'mitsubachi-index', '/sign-up?invite=code' => 'mitsubachi-index',
+      '/assets/app.js' => 'mitsubachi-asset' }.each do |path, body|
+      response = local_get(path, config.frontend_host)
+      next if response.code == '200' && response.body == body
+
+      abort "失敗: 127.0.0.1#{path}（Host: #{config.frontend_host}）が #{response.code} を返しました"
+    end
+  ensure
+    Process.kill('TERM', pid)
+    Process.wait(pid)
+  end
+end
+
+def local_get(path, host)
+  20.times do
+    request = Net::HTTP::Get.new(path)
+    request['Host'] = host
+    return Net::HTTP.start('127.0.0.1', 18080) { |http| http.request(request) }
+  rescue Errno::ECONNREFUSED
+    sleep 0.1
+  end
+  abort '失敗: Nginx が 18080 で応答しません'
 end
 
 Dir.mktmpdir('mitsubachi-nginx-ci-') do |root|
@@ -69,6 +108,7 @@ Dir.mktmpdir('mitsubachi-nginx-ci-') do |root|
       }
     NGINX
     run!(nginx_binary, '-t', '-e', 'stderr', '-c', File.join(directory, 'nginx.conf'), '-p', directory)
+    verify_local_frontend_health(nginx_binary, config, directory, site) if name == 'public_https'
     puts "OK: #{name}"
   end
 end
