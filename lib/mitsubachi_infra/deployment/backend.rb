@@ -4,6 +4,7 @@ require 'fileutils'
 require_relative '../rails_command'
 require_relative '../ruby_runtime'
 require_relative 'release_manager'
+require_relative 'build_metadata'
 
 module MitsubachiInfra
   module Deployment
@@ -34,11 +35,14 @@ module MitsubachiInfra
                          config: @config)
           RubyRuntime.new(config: @config, runner: @runner).ensure!(release: release)
           install_bundle(release)
+          BuildMetadata.write(release: release, component: 'backend', sha: sha, dry_run: @runner.dry_run)
           link_shared(release, manager.shared_dir)
           rails_check(release)
           rails_command.rails('db:migrate', release: release, timeout: 1800)
+          BuildMetadata.mark_deployed(release: release, component: 'backend', dry_run: @runner.dry_run)
           manager.activate(release) unless @runner.dry_run
           @systemd.restart(SERVICE)
+          @systemd.restart('mitsubachi-demo-api.service') if @config.demo_enabled?
           @health.check!(backend_health_url, dry_run: @runner.dry_run, host: @config.health_host)
           manager.cleanup(protected_paths: [previous].compact)
         rescue StandardError
@@ -46,6 +50,7 @@ module MitsubachiInfra
           if previous && manager.current_release == release
             manager.activate(previous)
             @systemd.restart(SERVICE)
+            @systemd.restart('mitsubachi-demo-api.service') if @config.demo_enabled?
             @health.check!(backend_health_url, dry_run: @runner.dry_run, host: @config.health_host)
           end
           raise
