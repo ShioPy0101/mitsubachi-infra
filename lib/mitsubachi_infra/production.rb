@@ -12,6 +12,7 @@ require 'tmpdir'
 require 'uri'
 require_relative 'certbot'
 require_relative 'deploy_user'
+require_relative 'deployment/github_deployments'
 require_relative 'deployment/host_configuration'
 require_relative 'env_templates'
 require_relative 'errors'
@@ -29,12 +30,13 @@ module MitsubachiInfra
     API_SERVICE = 'mitsubachi-api.service'
     JOBS_SERVICE = 'mitsubachi-worker.service'
 
-    def initialize(config:, repo_root:, runner:, logger:, host_configuration: nil)
+    def initialize(config:, repo_root:, runner:, logger:, host_configuration: nil, github_deployments: nil)
       @config = config
       @repo_root = repo_root
       @runner = runner
       @logger = logger
       @host_configuration = host_configuration
+      @github_deployments = github_deployments
     end
 
     def bootstrap
@@ -160,6 +162,7 @@ module MitsubachiInfra
         check_backend_health!
         audio.restart if restart_audio
         cleanup(root, keep: app.fetch('keep_releases'), protected_paths: [previous].compact)
+        record_github_deployment('backend', app, release, ref || app.fetch('ref'))
       rescue StandardError => deploy_error
         FileUtils.rm_rf(release) unless @runner.dry_run || current_release(root) == release
         if previous && current_release(root) == release
@@ -204,6 +207,7 @@ module MitsubachiInfra
                                                                      host: frontend_health_host,
                                                                      allow_redirect: @config.public?)
         cleanup(root, keep: app.fetch('keep_releases'))
+        record_github_deployment('frontend', app, release, ref || app.fetch('ref'))
       rescue StandardError
         if previous && current_release(root) == release
           activate(root, previous)
@@ -217,6 +221,19 @@ module MitsubachiInfra
     def host_configuration
       @host_configuration ||= Deployment::HostConfiguration.new(config: @config, runner: @runner,
                                                                  repo_root: @repo_root, logger: @logger)
+    end
+
+    # 単体デプロイ成功後の付帯処理。記録の失敗でデプロイを失敗扱いにしない。
+    def record_github_deployment(component, app, release, ref)
+      return if @runner.dry_run
+
+      revision = File.join(release, 'REVISION')
+      sha = File.file?(revision) ? File.read(revision).strip : nil
+      recorder = @github_deployments || Deployment::GithubDeployments.new(config: @config, logger: @logger)
+      recorder.record(components: { component => { repository: app.fetch('repository'), sha: sha, ref: ref } },
+                      release_id: File.basename(release))
+    rescue StandardError => e
+      @logger.puts("[GITHUB] WARN could not record #{component} deployment: #{e.message}")
     end
 
     def create_git_release(root:, repository:, ref:, label:)

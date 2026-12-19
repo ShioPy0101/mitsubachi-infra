@@ -68,6 +68,13 @@ frontend:
     - build
   output_directory: dist
 
+# デプロイ成功時に ruby / front / go の GitHub へ Deployment を記録する。
+# token_file が無い場合は記録をスキップし、デプロイは通常どおり完了する。
+github_deployments:
+  enabled: true
+  token_file: /etc/mitsubachi/github-deployments-token
+  environment: production
+
 https:
   frontend_host: mitsubachi.shiosalt.com
   api_host: mitsubachi-api.shiosalt.com

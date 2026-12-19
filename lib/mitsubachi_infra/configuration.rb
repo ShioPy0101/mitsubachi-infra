@@ -80,6 +80,11 @@ module MitsubachiInfra
         'ref' => 'main',
         'keep_releases' => 5
       },
+      'github_deployments' => {
+        'enabled' => true,
+        'token_file' => '/etc/mitsubachi/github-deployments-token',
+        'environment' => 'production'
+      },
       'https' => {
         'frontend_host' => 'mitsubachi.shiosalt.com',
         'api_host' => 'mitsubachi-api.shiosalt.com',
@@ -194,6 +199,7 @@ module MitsubachiInfra
       validate_https!
       validate_nginx!
       validate_release!
+      validate_github_deployments!
       validate_postgresql!
       true
     end
@@ -315,6 +321,21 @@ module MitsubachiInfra
         reject_traversal!(value, "release.smoke_test.#{key}")
       end
       positive_integer!(smoke.fetch('timeout_seconds'), 'release.smoke_test.timeout_seconds')
+    end
+
+    def validate_github_deployments!
+      settings = data.fetch('github_deployments')
+      unless [true, false].include?(settings['enabled'])
+        raise ValidationError, 'github_deployments.enabled must be true or false'
+      end
+      token_file = settings['token_file'].to_s
+      unless token_file.start_with?('/')
+        raise ValidationError, 'github_deployments.token_file must be an absolute path'
+      end
+      reject_traversal!(token_file, 'github_deployments.token_file')
+      return if settings['environment'].to_s.match?(/\A[[:alnum:]][[:alnum:]._-]{0,63}\z/)
+
+      raise ValidationError, 'github_deployments.environment must be a simple name'
     end
 
     def validate_postgresql!
