@@ -9,6 +9,7 @@ module MitsubachiInfra
   module Deployment
     class AudioWorker
       UNIT = 'mitsubachi-audio-worker.service'
+      EXPORT_UNIT = 'mitsubachi-audio-export.service'
       INTERNAL_UNIT = 'mitsubachi-ai-internal.service'
       SOCKET = '/run/mitsubachi-ai-internal/ruby.sock'
       ROOT = '/opt/mitsubachi-go'
@@ -40,9 +41,12 @@ module MitsubachiInfra
           deploy('git', 'checkout', '--detach', sha, chdir: build)
           binary = File.join(build, 'audio-worker')
           deploy('go', 'build', '-mod=readonly', '-trimpath', '-o', binary, './cmd/audio-worker', chdir: build, timeout: 1800)
+          export_binary = File.join(build, 'audio-export')
+          deploy('go', 'build', '-mod=readonly', '-trimpath', '-o', export_binary, './cmd/audio-export', chdir: build, timeout: 1800)
           release = File.join(@manager.releases_dir, release_id || @manager.release_id(sha))
           @runner.run('install', '-d', '-o', 'root', '-g', 'root', '-m', '0755', release)
           @runner.run('install', '-o', 'root', '-g', 'root', '-m', '0755', binary, File.join(release, 'audio-worker'))
+          @runner.run('install', '-o', 'root', '-g', 'root', '-m', '0755', export_binary, File.join(release, 'audio-export'))
           [release, sha]
         end
       end
@@ -96,18 +100,22 @@ module MitsubachiInfra
         end
         raise Error, 'AI internal socket did not return the expected response' unless ready
         @runner.run('systemctl', 'is-active', '--quiet', UNIT)
+        @runner.run('systemctl', 'is-active', '--quiet', EXPORT_UNIT) if export_available?
       end
 
       def restart
         @runner.run('systemctl', 'restart', INTERNAL_UNIT, UNIT)
+        @runner.run('systemctl', 'restart', EXPORT_UNIT) if export_available?
         check!
       end
 
       def enable
         @runner.run('systemctl', 'enable', UNIT)
+        @runner.run('systemctl', 'enable', EXPORT_UNIT) if export_available?
       end
 
       def recover(previous_release, was_active:)
+        @runner.run('systemctl', 'stop', EXPORT_UNIT, allow_failure: true) unless export_available?
         if previous_release && was_active
           restart
         else
@@ -145,6 +153,10 @@ module MitsubachiInfra
       end
 
       private
+
+      def export_available?
+        File.executable?(File.join(@manager.current_link, 'audio-export'))
+      end
 
       def settings
         @config.fetch('audio_worker')

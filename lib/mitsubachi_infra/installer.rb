@@ -61,6 +61,7 @@ module MitsubachiInfra
       templates/systemd/mitsubachi-jobs.service.erb
       templates/systemd/mitsubachi-ai-internal.service.erb
       templates/systemd/mitsubachi-audio-worker.service.erb
+      templates/systemd/mitsubachi-audio-export.service.erb
       templates/caddy/Caddyfile.erb
       env/config.yml.example
       env/audio-worker.env.example
@@ -297,6 +298,7 @@ module MitsubachiInfra
       install_systemd_unit('mitsubachi-worker.service', 'mitsubachi-jobs.service.erb')
       install_systemd_unit('mitsubachi-ai-internal.service', 'mitsubachi-ai-internal.service.erb')
       install_systemd_unit('mitsubachi-audio-worker.service', 'mitsubachi-audio-worker.service.erb')
+      install_systemd_unit('mitsubachi-audio-export.service', 'mitsubachi-audio-export.service.erb')
       systemd.daemon_reload
       systemd.enable('mitsubachi-api.service')
       systemd.restart('mitsubachi-api.service')
