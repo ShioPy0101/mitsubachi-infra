@@ -31,6 +31,7 @@ module MitsubachiInfra
         if audio
           install_unit(AudioWorker::INTERNAL_UNIT, 'mitsubachi-ai-internal.service.erb')
           install_unit(AudioWorker::UNIT, 'mitsubachi-audio-worker.service.erb')
+          install_unit(AudioWorker::EXPORT_UNIT, 'mitsubachi-audio-export.service.erb')
         end
         if backend
           release = @config.fetch('release')
