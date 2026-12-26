@@ -2427,6 +2427,37 @@ class MitsubachiInfraTest < Minitest::Test
     assert_includes rendered, 'add_header Access-Control-Expose-Headers "Content-Disposition" always;'
   end
 
+  def test_公開HTTPSのフロントエンドは全てのlocationにセキュリティヘッダーを付ける
+    config = production_config('/tmp/mitsubachi-test')
+    rendered = MitsubachiInfra::Nginx.new(config: config, runner: RecordingRunner.new, repo_root: ROOT)
+                                     .render(mode: 'public_https')
+    frontend = rendered.split(/^server \{/).find { |server| server.include?('/live/mitsubachi.shiosalt.com/') }
+    locations = frontend.split(/^    location /).drop(1)
+
+    assert_equal 3, locations.size
+    locations.each do |location|
+      ['X-Content-Type-Options "nosniff"', 'X-Frame-Options "DENY"', 'Referrer-Policy "no-referrer"'].each do |header|
+        assert_includes location, "add_header #{header} always;"
+      end
+      policy = location[/Content-Security-Policy-Report-Only "([^"]+)" always;/, 1]
+      assert_includes policy, "connect-src 'self' https://mitsubachi-api.shiosalt.com blob:"
+      assert_includes policy, "script-src 'self' 'wasm-unsafe-eval'"
+    end
+    refute_match(/add_header Content-Security-Policy /, rendered)
+    refute_includes rendered, 'Strict-Transport-Security'
+  end
+
+  def test_HSTSは有効にしたときだけ指定した期間で付ける
+    base = production_config('/tmp/mitsubachi-test').fetch('https')
+    config = MitsubachiInfra::Configuration.new('/missing', data: config_data(
+      'deployment_mode' => 'public', 'https' => base.merge('email' => 'admin@example.com', 'enable_hsts' => true, 'hsts_max_age' => 300)
+    ))
+    rendered = MitsubachiInfra::Nginx.new(config: config, runner: RecordingRunner.new, repo_root: ROOT)
+                                     .render(mode: 'public_https')
+
+    assert_equal 3, rendered.scan('add_header Strict-Transport-Security "max-age=300" always;').size
+  end
+
   def test_nginx_conf_template_preserves_ubuntu_baseline_with_configured_error_log_level
     config = MitsubachiInfra::Configuration.new('/missing', data: config_data('nginx' => {
                                                                                  'error_log_level' => 'info'

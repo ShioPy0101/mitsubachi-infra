@@ -115,6 +115,19 @@ https:
 
 Certbot は frontend/API それぞれの証明書を個別に取得します。`staging` は config に保存せず、`sudo mitsubachi-infra https enable --staging` のときだけ使います。production の `https enable` は staging 証明書を production 証明書として再利用しません。
 
+### フロントエンドのセキュリティヘッダー
+
+公開 HTTPS のフロントエンドには `X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`Content-Security-Policy-Report-Only` を常に付けます。API のヘッダーは Rails が付けます。
+
+- CSP は Report-Only なので、何も止めません。違反はブラウザの開発者ツールのコンソールに出ます（送信先は設けていないため、サーバーには残りません）。文字起こし・無音検出・ファイルのプレビュー・外部共有を一通り使い、違反が無いことを確かめてから、別の変更で有効にします。
+- HSTS は `https.enable_hsts: true` で有効になります。期間は `https.hsts_max_age`（秒、既定は1日）です。有効にするとブラウザは期間中 HTTP で開けなくなるので、証明書の自動更新を確かめてから有効にし、1日・30日・1年と延ばします。取り消すときは、値を消すのではなく短い期間にして配り直します。
+
+反映後の確認:
+
+```bash
+curl -sSI https://mitsubachi.shiosalt.com/ | grep -iE 'content-security|x-content|x-frame|referrer|strict-transport'
+```
+
 事前確認:
 
 ```bash

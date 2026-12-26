@@ -40,6 +40,23 @@ module MitsubachiInfra
       ERB.new(template, trim_mode: '-').result(binding)
     end
 
+    # フロントエンドの応答に付けるセキュリティヘッダー。Nginx の add_header は、location に1つでもあると上の階層の指定を
+    # 引き継がないので、add_header のある location ごとに出力する。
+    def frontend_security_headers
+      headers = {
+        'X-Content-Type-Options' => 'nosniff',
+        'X-Frame-Options' => 'DENY',
+        # 招待コードや認証のコールバックを含む URL を、ほかのサイトへ送らない。
+        'Referrer-Policy' => 'no-referrer',
+        # 文字起こしやプレビューを止めないよう、まず違反をブラウザのコンソールに出すだけにする。
+        'Content-Security-Policy-Report-Only' => frontend_content_security_policy
+      }
+      https = @config.fetch('https')
+      # ブラウザは期間中 HTTP へ戻れなくなる。別の用途で使うサブドメインには広げない。
+      headers['Strict-Transport-Security'] = "max-age=#{https.fetch('hsts_max_age')}" if https.fetch('enable_hsts')
+      headers.map { |name, value| %(add_header #{name} "#{value}" always;) }
+    end
+
     def render_nginx_conf
       template = File.read(File.join(@repo_root, 'templates', 'nginx', 'nginx.conf.erb'))
       ERB.new(template, trim_mode: '-').result(binding)
@@ -275,6 +292,24 @@ module MitsubachiInfra
 
       detail = duplicates.map { |address, entries| "#{address}: #{entries.join(', ')}" }.join('; ')
       raise Error, "Nginx default_server would be duplicated: #{detail}"
+    end
+
+    def frontend_content_security_policy
+      api = @config.production_api_url
+      {
+        'default-src' => "'self'",
+        # ブラウザ内の文字起こしと無音検出が WASM を使う。
+        'script-src' => "'self' 'wasm-unsafe-eval'",
+        'worker-src' => "'self' blob:",
+        # 文字起こしのモデルは Hugging Face から取得し、実体は hf.co の配信元へ転送される。
+        'connect-src' => "'self' #{api} blob: https://huggingface.co https://*.huggingface.co https://*.hf.co",
+        'img-src' => "'self' #{api} blob: data:",
+        'media-src' => "'self' #{api} blob:",
+        'frame-src' => "'self' #{api}",
+        'object-src' => "'none'",
+        'base-uri' => "'self'",
+        'form-action' => "'self'"
+      }.map { |directive, sources| "#{directive} #{sources}" }.join('; ')
     end
 
     def default_server_locations(files)
