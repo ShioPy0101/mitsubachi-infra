@@ -31,6 +31,10 @@ module MitsubachiInfra
         RESEND_API_KEY=
         MAIL_FROM=
         PORT=#{config.fetch('ports').fetch('rails')}
+
+        # Discord でのログイン（任意）。両方そろうまで無効になる。
+        DISCORD_CLIENT_ID=
+        DISCORD_CLIENT_SECRET=
       ENV
     end
 

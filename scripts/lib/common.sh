@@ -27,7 +27,7 @@ STORAGE_BACKUP_DIR="${STORAGE_BACKUP_DIR:-${MITSUBACHI_HDD_ROOT}/backups/storage
 SERVICE_NAME="${SERVICE_NAME:-mitsubachi-api}"
 LOCK_DIR="${LOCK_DIR:-/tmp/mitsubachi-infra-locks}"
 CURRENT_STAGE="${CURRENT_STAGE:-init}"
-SECRET_KEYS_REGEX='^(DATABASE_URL|DATABASE_CACHE_URL|DATABASE_QUEUE_URL|DATABASE_CABLE_URL|RAILS_MASTER_KEY|SECRET_KEY_BASE|RESEND_API_KEY)='
+SECRET_KEYS_REGEX='^(DATABASE_URL|DATABASE_CACHE_URL|DATABASE_QUEUE_URL|DATABASE_CABLE_URL|RAILS_MASTER_KEY|SECRET_KEY_BASE|RESEND_API_KEY|DISCORD_CLIENT_SECRET)='
 ERROR_TRAP_ACTIVE=false
 
 log() {
@@ -182,6 +182,7 @@ redact_log_text() {
     -e 's#(RAILS_MASTER_KEY=)[^[:space:]]+#\1<redacted>#g' \
     -e 's#(SECRET_KEY_BASE=)[^[:space:]]+#\1<redacted>#g' \
     -e 's#(RESEND_API_KEY=)[^[:space:]]+#\1<redacted>#g' \
+    -e 's#(DISCORD_CLIENT_SECRET=)[^[:space:]]+#\1<redacted>#g' \
     -e 's#(postgres(ql)?://[^:/@[:space:]]+:)[^@[:space:]]+(@)#\1<redacted>\3#g' \
     <<< "${text}")"
   printf '%s\n' "${text}"

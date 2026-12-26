@@ -19,11 +19,26 @@
 | `SECRET_KEY_BASE` | yes | yes | redacted | cookies/signing | restart API/jobs |
 | `RESEND_API_KEY` | yes | yes | redacted | Rails mail delivery | restart API/jobs |
 | `MAIL_FROM` | yes | no | `Mitsubachi <no-reply@shiosalt.com>` | verified sender | restart API/jobs |
+| `DISCORD_CLIENT_ID` | no | no | `123456789012345678` | Discord でのログイン。`DISCORD_CLIENT_SECRET` とそろうまで無効 | restart API/jobs |
+| `DISCORD_CLIENT_SECRET` | no | yes | redacted | Discord でのログイン | restart API/jobs |
 | `MEDIA_FFMPEG_PATH` | no | no | `ffmpeg` | 動画 Preview 生成に使う FFmpeg。未指定時も `ffmpeg` を PATH から解決 | restart API |
 
 `MEDIA_FFMPEG_PATH` は HTTP 入力ではなく、管理者が Rails service の実行環境へ
 設定する executable 名または path です。通常の Ubuntu package 配置では未指定の
 まま systemd の `/usr/bin` を含む PATH から解決できます。
+
+### Discord でのログイン
+
+`DISCORD_CLIENT_ID` と `DISCORD_CLIENT_SECRET` の両方を設定すると、Discord での新規登録・ログイン・アカウント連携が有効になります。片方でも空なら、画面にボタンを出しません。
+
+1. [Discord Developer Portal](https://discord.com/developers/applications) でアプリケーションを作り、OAuth2 の画面で Client ID と Client Secret を控える
+2. 同じ画面の Redirects に `<FRONTEND_URL>/auth/discord/callback` を登録する。本番は `https://mitsubachi.shiosalt.com/auth/discord/callback` で、完全に一致する必要がある
+3. Public Client は無効のままにする（サーバーがシークレットを持つ Confidential Client のため）。Bot の追加や、`identify` 以外の権限は要らない
+4. `sudoedit /etc/mitsubachi/rails.env` で2つの値を設定し、API と jobs を再起動する
+
+既存の `rails.env` は `install` でも上書きされないので、変数は手で追加します。Client Secret はほかの秘密値と同じく `rails.env`（`root:deploy 0640`）だけに置き、`frontend.env`・`config.yml`・Git・チャットには書きません。漏れたときは Developer Portal の Reset Secret で作り直し、手順4をやり直します。
+
+X でのログインは廃止しました。`rails.env` に `X_TWITTER_CLIENT_ID` と `X_TWITTER_CLIENT_SECRET` が残っていれば行ごと削除し、X の開発者画面でもアプリの認証情報を失効させてください。
 
 ## Frontend: `/etc/mitsubachi/frontend.env`
 
@@ -31,7 +46,7 @@
 | --- | --- | --- | --- | --- | --- |
 | `VITE_API_BASE_URL` | yes | no | `https://mitsubachi-api.shiosalt.com` | Vite build-time API base URL | rebuild frontend |
 
-`frontend.env` is managed as `root:deploy 0640`. `VITE_` variables are embedded in browser assets. Do not put `RESEND_API_KEY`, DB passwords, Rails master key, SMTP password, signing keys, certificate private keys, or ACME credentials into frontend env.
+`frontend.env` is managed as `root:deploy 0640`. `VITE_` variables are embedded in browser assets. Do not put `RESEND_API_KEY`, `DISCORD_CLIENT_SECRET`, DB passwords, Rails master key, SMTP password, signing keys, certificate private keys, or ACME credentials into frontend env.
 
 Production:
 
