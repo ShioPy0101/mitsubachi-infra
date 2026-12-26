@@ -75,6 +75,7 @@ https:
   challenge: http-01
   acme_webroot: /var/lib/mitsubachi/acme
   enable_hsts: false
+  hsts_max_age: 86400
 
 postgresql:
   wal_archive:

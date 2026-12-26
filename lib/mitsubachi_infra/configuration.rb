@@ -86,6 +86,8 @@ module MitsubachiInfra
         'email' => nil,
         'acme_webroot' => '/var/lib/mitsubachi/acme',
         'enable_hsts' => false,
+        # 最初は1日。問題が無いことを確かめてから延ばす。
+        'hsts_max_age' => 86_400,
         'challenge' => 'http-01'
       },
       'postgresql' => {
@@ -273,6 +275,12 @@ module MitsubachiInfra
       https = data.fetch('https')
       if https.key?('host')
         raise ValidationError, 'https.host is no longer supported. Set https.frontend_host and https.api_host.'
+      end
+      unless [true, false].include?(https['enable_hsts'])
+        raise ValidationError, 'https.enable_hsts must be true or false'
+      end
+      unless https['hsts_max_age'].is_a?(Integer) && https['hsts_max_age'].positive?
+        raise ValidationError, 'https.hsts_max_age must be a positive integer (seconds)'
       end
       raise ValidationError, 'https.challenge must be http-01' unless https['challenge'] == 'http-01'
       present!(https['acme_webroot'], 'https.acme_webroot')

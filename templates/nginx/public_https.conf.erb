@@ -67,6 +67,9 @@ server {
         if ($remote_addr = ::1) { set $mitsubachi_maintenance ""; }
         if ($mitsubachi_maintenance = enabled) { return 503; }
         add_header Cache-Control "no-cache";
+<% frontend_security_headers.each do |header| -%>
+        <%= header %>
+<% end -%>
         try_files /index.html =404;
     }
 
@@ -77,6 +80,9 @@ server {
         if ($remote_addr = ::1) { set $mitsubachi_maintenance ""; }
         if ($mitsubachi_maintenance = enabled) { return 503; }
         add_header Cache-Control "public, max-age=31536000, immutable";
+<% frontend_security_headers.each do |header| -%>
+        <%= header %>
+<% end -%>
         try_files $uri =404;
     }
 
@@ -87,6 +93,9 @@ server {
         if ($remote_addr = ::1) { set $mitsubachi_maintenance ""; }
         if ($mitsubachi_maintenance = enabled) { return 503; }
         add_header Cache-Control "no-cache";
+<% frontend_security_headers.each do |header| -%>
+        <%= header %>
+<% end -%>
         error_page 404 =200 /index.html;
         try_files $uri $uri/ =404;
     }
