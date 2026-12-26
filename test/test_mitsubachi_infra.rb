@@ -1215,6 +1215,17 @@ class MitsubachiInfraTest < Minitest::Test
     assert_includes rendered, 'ALLOWED_HOSTS=mitsubachi-api.shiosalt.com,127.0.0.1,localhost'
   end
 
+  def test_rails_envの雛形はDiscordの認証情報を空で用意しXの変数を含まない
+    rendered = MitsubachiInfra::EnvTemplates.rails_env(production_config('/tmp/mitsubachi-test'))
+    example = File.read(File.expand_path('../env/rails.env.example', __dir__))
+
+    [rendered, example].each do |text|
+      assert_match(/^DISCORD_CLIENT_ID=$/, text)
+      assert_match(/^DISCORD_CLIENT_SECRET=$/, text)
+      refute_match(/^X_TWITTER/, text)
+    end
+  end
+
   def test_rails_env_lan_hosts
     config = MitsubachiInfra::Configuration.new('/missing', data: config_data(
       'deployment_mode' => 'lan',
@@ -1439,13 +1450,15 @@ class MitsubachiInfraTest < Minitest::Test
 
     error = assert_raises(MitsubachiInfra::CommandError) do
       runner.run('false', 'DATABASE_URL=postgresql://app:secret@127.0.0.1/db',
-                 'RAILS_MASTER_KEY=master-secret', 'RESEND_API_KEY=mail-secret')
+                 'RAILS_MASTER_KEY=master-secret', 'RESEND_API_KEY=mail-secret',
+                 'DISCORD_CLIENT_SECRET=discord-secret')
     end
 
     refute_includes error.message, 'app:secret'
     refute_includes error.message, 'master-secret'
     refute_includes error.message, 'mail-secret'
-    assert_operator error.message.scan('<redacted>').length, :>=, 3
+    refute_includes error.message, 'discord-secret'
+    assert_operator error.message.scan('<redacted>').length, :>=, 4
   end
 
   def test_command_runner_runs_when_chdir_is_nil
