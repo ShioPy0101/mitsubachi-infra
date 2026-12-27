@@ -174,8 +174,8 @@ Git 取得後、未導入の Ruby を deploy ユーザーの rbenv にビルド�
 `Gemfile.lock` の Bundler、依存 Gem、Rails 起動・DB 接続を確認してから `current` を切り替える。
 新 Ruby の準備中は `rbenv global` を変更せず、Puma/worker の停止や再起動も行わない。
 ビルド、Gem 導入、起動検査に失敗した場合は旧リリースが稼働を継続する。
-統合 `release` コマンドは従来どおり準備前に maintenance を有効にするが、Puma は停止せず、
-migration 開始前の準備失敗では maintenance を解除する。
+統合 `release` コマンドも、準備は maintenance を有効にする前に終える。準備の失敗では停止しない。
+停止中に行う工程と省略の条件は、[README の「統合本番リリース」](../README.md#統合本番リリース)にまとめている。
 
 Ruby が未導入の場合は ruby-build を fetch しただけでなく、作業ツリーも fast-forward してからビルドする。
 ローカルの追跡ファイルの変更や履歴分岐で更新できない場合は自動破棄せず停止する。

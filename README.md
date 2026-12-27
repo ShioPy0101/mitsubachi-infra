@@ -780,7 +780,54 @@ sudo mitsubachi-infra deploy release \
   --dry-run
 ```
 
-実工程はpreflight、release ID発行、単一deploy lock、maintenance enable、`pg_dump`、DBを変更しないbackend/frontend準備、migration前snapshot、migration、移行検証、スモーク用短寿命認証の発行、両current切り替え、API/worker再起動、Nginx reload、readiness、production smoke/新API/権限/廃止route検証、report確定、maintenance disableの順です。snapshot taskは準備済みの新backend releaseからmigration前に実行するため、初回導入のための先行backend deployは不要です。
+利用者を止める時間を短くするため、停止が要らない工程は旧リリースが動いている間に終えます。
+
+停止前（サービスは稼働中）:
+
+1. preflight、release ID発行、deploy lockの取得
+2. backend・frontend・Goの取得とビルド（並列。同時に動かす数は`release.prepare_concurrency`、既定2。CPUの優先度も下げます）
+3. 変更の検出（未適用のmigration、変わったリリース・設定、再起動が必要なサービス）
+4. 未適用のmigrationがなければ、整合性の検証とスモーク用認証の発行
+5. DBの構造を変えなければ、`pg_dump`
+6. 音声ワーカーを再起動する場合は、処理中のジョブの終了待ち（上限は`release.audio_drain_seconds`、既定300秒。0で待たない）
+
+停止中:
+
+1. maintenance enable（「アップデート中です。」を表示）
+2. 未適用のmigrationがあれば、`pg_dump`と移行前snapshot（同時）、migration、検証、スモーク用認証の発行
+3. Goのmigration、current切り替え、systemd・Nginxの設定反映、必要なサービスの再起動
+4. readiness、production smoke
+5. maintenance disable
+
+切り替え・migration・再起動のどれも必要なければ、停止せずに動作確認だけを行います。snapshot taskは準備済みの新backend releaseからmigration前に実行するため、初回導入のための先行backend deployは不要です。
+
+### 省略の判断
+
+コミットSHAの一致だけでは省略しません。
+
+| 工程 | 省略する条件 |
+| --- | --- |
+| ビルド | ソースのtree、ビルドに渡す設定、ツールのバージョンが前回と同じで、稼働中の成果物も変更されていない |
+| migration | 新リリースから見て、全DB接続に未適用のmigrationがない |
+| サービスの再起動 | リリース・unit・DBの構造が変わらず、環境ファイル・unit・`current`のどれもサービスの起動後に変更されていない |
+| Goのmigration | Goのリリース、AI ENV、RailsのDBがどれも変わらない |
+| Nginx reload | 生成した設定が配置済みの設定と同じ |
+
+判断できないときは省略しません。RailsのコードはAPI・worker・AI内部APIが共有し、音声ワーカーはAI内部APIに依存するため、backendが変わるとすべて再起動します。Goだけの変更ではRailsを再起動しません。`pg_dump`と整合性の検証は、停止前に移すことはあっても省略しません。
+
+ビルドの記録は各リリースの`.mitsubachi-build.json`にあります。記録のないリリース（この機能の導入前や、`deploy backend`などの個別デプロイで作ったもの）が動いているときは、一度すべてビルドします。
+
+### 所要時間の確認
+
+終了時に、全体・停止・工程ごとの時間と、省略した工程の理由をログへ出します。同じ内容を`release.json`に残します。
+
+```bash
+sudo jq '{status, elapsed_seconds, maintenance, skipped_steps, restart_reasons,
+          steps: [.steps[] | {phase, name, elapsed_seconds}]}' \
+  /var/backups/mitsubachi/releases/<release-id>/release.json
+```
+
+`steps[].phase`は、停止前なら`preparation`、停止中なら`maintenance`です。`maintenance.elapsed_seconds`が停止の長さ、`maintenance.still_enabled`が`true`なら停止は続いています。
 
 成果物は`release.backup_root`（既定`/var/backups/mitsubachi/releases/<release-id>/`）に保存します。
 
@@ -831,7 +878,26 @@ sudo mitsubachi-infra maintenance status
 sudo mitsubachi-infra maintenance disable
 ```
 
-フラグは`release.maintenance_flag`（既定`/var/lib/mitsubachi/maintenance.enabled`）です。enable/disableは冪等です。migration前にバックアップや配置が失敗しDBが未変更なら旧版を維持して自動解除します。migration開始後の失敗はcurrentを変更せずmaintenanceを維持します。current切り替え後の失敗は両symlinkを直前releaseへ戻し、API/worker再起動、Nginx reload、rollback後healthを行いますが、DBは戻しません。旧コードとmigration後DBの互換性を確認できない場合、手動でmaintenanceを解除しないでください。
+フラグは`release.maintenance_flag`（既定`/var/lib/mitsubachi/maintenance.enabled`）です。enable/disableは冪等です。`status`は`enabled (update)`、`enabled (maintenance)`、`disabled`のいずれかを返します。
+
+| 状態 | 画面 | APIの`error.code`（HTTP 503） |
+| --- | --- | --- |
+| 統合リリースによる停止 | アップデート中です。 | `service_update` |
+| `maintenance enable`、または失敗したリリースが残した停止 | メンテナンス中です。 | `service_maintenance` |
+| 予期しない障害 | 専用の画面なし（502など） | なし |
+
+- 画面は`release.maintenance_flag`と同じディレクトリの`maintenance-page/`に置いた静的なHTMLで、Nginxが直接返します。画像・書体・CSSはHTMLに埋め込んであり、RailsにもフロントエンドのReleaseにも依存しません。元のファイルは`templates/maintenance/`にあり、書体は表示する文字だけを含みます。文言を変えるときは、書体も作り直してください。
+- アップデート中かどうかは`release.update_marker`（既定`/run/mitsubachi-infra/update-in-progress`）で区別します。`/run`にあるため、更新中に電源が落ちても、再起動後は「メンテナンス中です。」に戻ります。プロセスが強制終了（SIGKILL）された場合は残るので、`sudo mitsubachi-infra maintenance enable`で通常のメンテナンスに切り替えてください。
+- 運用者が`maintenance enable`で始めた停止は、リリースが成功しても解除しません。確認後に`maintenance disable`を実行してください。所有者の記録がない旧形式のフラグも同じ扱いです。
+- 失敗したリリースが残した停止は、次に成功したリリースが解除します。その前に`maintenance enable`を実行すると、運用者の停止になります。
+
+準備の失敗では停止せず、作りかけのリリースを消して終わります。停止後でもmigration前の失敗なら、旧版を維持して自動解除します。migration開始後の失敗はcurrentを変更せずmaintenanceを維持します。current切り替え後の失敗は、切り替えたsymlinkを直前releaseへ戻し、そのリリースで再起動したサービスの再起動、Nginx reload、rollback後healthを行いますが、DBは戻しません。旧コードとmigration後DBの互換性を確認できない場合、手動でmaintenanceを解除しないでください。
+
+### 停止がジョブに与える影響
+
+- 処理中の音声の分割は、音声ワーカーを止めると失敗として記録され、利用者の再試行が必要です。再試行は公開済みの区間の続きから進みます。停止前に終了を待ち、上限を過ぎたら続行します。残った件数は`release.json`の`audio_jobs.running_before_restart`で確認できます（件数を取得できなければ`null`）。
+- Solid Queueのジョブは、停止の合図を受けると処理中のものを終えるか、キューへ戻します。
+- Pumaは処理中の要求を最大60秒待ちます（unitの`TimeoutStopSec`）。大きなファイルの転送中は、その分だけ停止が延びます。
 
 手動のアプリ切り戻しは、release reportの`previous_backend_release_id`と`previous_frontend_release_id`を確認して既存のrollbackコマンドを使います。実行前にcurrentと対象releaseを確認してください。DB復元は別の明示的な復旧判断・手順で行い、統合releaseの一部として実行しません。
 
