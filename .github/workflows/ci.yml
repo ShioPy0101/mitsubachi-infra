@@ -64,6 +64,11 @@ jobs:
       - name: メンテナンス表示のテストを実行
         run: ruby -Itest test/test_maintenance.rb
 
+      - name: 省略と再起動の判定テストを実行
+        run: |
+          ruby -Itest test/test_deployment_state.rb
+          ruby -Itest test/test_audio_deployment.rb
+
       - name: シェル統合テストを実行
         run: bash test/run_shell_tests.sh
 
