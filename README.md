@@ -886,7 +886,7 @@ sudo mitsubachi-infra maintenance disable
 | `maintenance enable`、または失敗したリリースが残した停止 | メンテナンス中です。 | `service_maintenance` |
 | 予期しない障害 | 専用の画面なし（502など） | なし |
 
-- 画面は`release.maintenance_flag`と同じディレクトリの`maintenance-page/`に置いた静的なHTMLで、Nginxが直接返します。画像・書体・CSSはHTMLに埋め込んであり、RailsにもフロントエンドのReleaseにも依存しません。元のファイルは`templates/maintenance/`にあり、書体は表示する文字だけを含みます。文言を変えるときは、書体も作り直してください。
+- 画面は`release.maintenance_flag`と同じディレクトリの`maintenance-page/`に置いた静的なHTMLで、Nginxが直接返します。画像・書体・CSSはHTMLに埋め込んであり、Railsにもフロントエンドのリリースにも依存しません。元のファイルは`templates/maintenance/`にあり、書体は表示する文字だけを含みます。文言を変えるときは、書体も作り直してください。
 - アップデート中かどうかは`release.update_marker`（既定`/run/mitsubachi-infra/update-in-progress`）で区別します。`/run`にあるため、更新中に電源が落ちても、再起動後は「メンテナンス中です。」に戻ります。プロセスが強制終了（SIGKILL）された場合は残るので、`sudo mitsubachi-infra maintenance enable`で通常のメンテナンスに切り替えてください。
 - 運用者が`maintenance enable`で始めた停止は、リリースが成功しても解除しません。確認後に`maintenance disable`を実行してください。所有者の記録がない旧形式のフラグも同じ扱いです。
 - 失敗したリリースが残した停止は、次に成功したリリースが解除します。その前に`maintenance enable`を実行すると、運用者の停止になります。
