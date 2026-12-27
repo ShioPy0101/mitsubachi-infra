@@ -2026,6 +2026,7 @@ class MitsubachiInfraTest < Minitest::Test
           'server_id' => File.join(dir, 'etc', 'server-id')
         },
         'release' => {
+          'maintenance_flag' => File.join(dir, 'var', 'maintenance.enabled'),
           'smoke_test' => {
             'credentials_file' => File.join(dir, 'etc', 'smoke-test.env'),
             'removed_manifest' => File.join(dir, 'etc', 'removed-routes.yml')
@@ -2445,7 +2446,8 @@ class MitsubachiInfraTest < Minitest::Test
     rendered = MitsubachiInfra::Nginx.new(config: config, runner: RecordingRunner.new, repo_root: ROOT)
                                      .render(mode: 'public_https')
     frontend = rendered.split(/^server \{/).find { |server| server.include?('/live/mitsubachi.shiosalt.com/') }
-    locations = frontend.split(/^    location /).drop(1)
+    # 停止中の画面だけは、CSP を HTML 自身が持つ。
+    locations = frontend.split(/^    location /).drop(1).reject { |location| location.include?('internal;') }
 
     assert_equal 3, locations.size
     locations.each do |location|
@@ -3116,6 +3118,7 @@ class MitsubachiInfraTest < Minitest::Test
       'release' => {
         'backup_root' => File.join(root, 'backups', 'releases'),
         'maintenance_flag' => File.join(root, 'var', 'lib', 'maintenance.enabled'),
+        'update_marker' => File.join(root, 'run', 'update-in-progress'),
         'smoke_test' => {
           'command' => %w[npm run smoke:production],
           'credentials_file' => File.join(root, 'etc', 'smoke-test.env'),

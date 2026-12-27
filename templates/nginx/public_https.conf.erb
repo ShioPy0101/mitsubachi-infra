@@ -12,7 +12,6 @@ server {
     server_name <%= config.frontend_host %> <%= config.api_host %>;
 
     root <%= File.join(config.fetch("paths").fetch("frontend_root"), "current", config.fetch("frontend").fetch("output_directory")) %>;
-    error_page 418 = @local_smoke_frontend;
     set $mitsubachi_local_smoke "";
     if ($remote_addr = 127.0.0.1) { set $mitsubachi_local_smoke L; }
     if ($remote_addr = ::1) { set $mitsubachi_local_smoke L; }
@@ -24,12 +23,11 @@ server {
     }
 
     location / {
+        error_page 418 = @local_smoke_frontend;
         if ($mitsubachi_local_smoke = LF) { return 418; }
-        set $mitsubachi_maintenance "";
-        if (-f <%= config.fetch("release").fetch("maintenance_flag") %>) { set $mitsubachi_maintenance enabled; }
-        if ($remote_addr = 127.0.0.1) { set $mitsubachi_maintenance ""; }
-        if ($remote_addr = ::1) { set $mitsubachi_maintenance ""; }
-        if ($mitsubachi_maintenance = enabled) { return 503; }
+<% maintenance_page_guard.each do |line| -%>
+        <%= line %>
+<% end -%>
         return 301 https://$host$request_uri;
     }
 
@@ -42,6 +40,10 @@ server {
         add_header Cache-Control "no-cache";
         rewrite ^ /index.html break;
     }
+
+<% maintenance_page_location.each do |line| -%>
+    <%= line %>
+<% end -%>
 }
 
 server {
@@ -61,11 +63,9 @@ server {
     index index.html;
 
     location = /index.html {
-        set $mitsubachi_maintenance "";
-        if (-f <%= config.fetch("release").fetch("maintenance_flag") %>) { set $mitsubachi_maintenance enabled; }
-        if ($remote_addr = 127.0.0.1) { set $mitsubachi_maintenance ""; }
-        if ($remote_addr = ::1) { set $mitsubachi_maintenance ""; }
-        if ($mitsubachi_maintenance = enabled) { return 503; }
+<% maintenance_page_guard.each do |line| -%>
+        <%= line %>
+<% end -%>
         add_header Cache-Control "no-cache";
 <% frontend_security_headers.each do |header| -%>
         <%= header %>
@@ -74,11 +74,9 @@ server {
     }
 
     location /assets/ {
-        set $mitsubachi_maintenance "";
-        if (-f <%= config.fetch("release").fetch("maintenance_flag") %>) { set $mitsubachi_maintenance enabled; }
-        if ($remote_addr = 127.0.0.1) { set $mitsubachi_maintenance ""; }
-        if ($remote_addr = ::1) { set $mitsubachi_maintenance ""; }
-        if ($mitsubachi_maintenance = enabled) { return 503; }
+<% maintenance_page_guard.each do |line| -%>
+        <%= line %>
+<% end -%>
         add_header Cache-Control "public, max-age=31536000, immutable";
 <% frontend_security_headers.each do |header| -%>
         <%= header %>
@@ -87,11 +85,9 @@ server {
     }
 
     location / {
-        set $mitsubachi_maintenance "";
-        if (-f <%= config.fetch("release").fetch("maintenance_flag") %>) { set $mitsubachi_maintenance enabled; }
-        if ($remote_addr = 127.0.0.1) { set $mitsubachi_maintenance ""; }
-        if ($remote_addr = ::1) { set $mitsubachi_maintenance ""; }
-        if ($mitsubachi_maintenance = enabled) { return 503; }
+<% maintenance_page_guard.each do |line| -%>
+        <%= line %>
+<% end -%>
         add_header Cache-Control "no-cache";
 <% frontend_security_headers.each do |header| -%>
         <%= header %>
@@ -99,6 +95,10 @@ server {
         error_page 404 =200 /index.html;
         try_files $uri $uri/ =404;
     }
+
+<% maintenance_page_location.each do |line| -%>
+    <%= line %>
+<% end -%>
 }
 
 server {
@@ -124,11 +124,9 @@ server {
     }
 
     location / {
-        set $mitsubachi_maintenance "";
-        if (-f <%= config.fetch("release").fetch("maintenance_flag") %>) { set $mitsubachi_maintenance enabled; }
-        if ($remote_addr = 127.0.0.1) { set $mitsubachi_maintenance ""; }
-        if ($remote_addr = ::1) { set $mitsubachi_maintenance ""; }
-        if ($mitsubachi_maintenance = enabled) { return 503; }
+<% maintenance_api_guard(cors: true).each do |line| -%>
+        <%= line %>
+<% end -%>
         proxy_pass http://127.0.0.1:<%= config.fetch("ports").fetch("rails") %>;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -180,4 +178,8 @@ server {
         tcp_nopush on;
         add_header X-Content-Type-Options nosniff always;
     }
+
+<% maintenance_api_location(cors: true).each do |line| -%>
+    <%= line %>
+<% end -%>
 }

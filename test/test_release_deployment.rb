@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require 'fileutils'
-require 'erb'
 require 'json'
 require 'minitest/autorun'
 require 'stringio'
@@ -20,6 +19,7 @@ require 'mitsubachi_infra/deployment/release'
 require 'mitsubachi_infra/deployment/smoke_tester'
 require 'mitsubachi_infra/health_check'
 require 'mitsubachi_infra/lock'
+require 'mitsubachi_infra/nginx'
 
 class ReleaseDeploymentTest < Minitest::Test
   class Runner
@@ -459,9 +459,7 @@ class ReleaseDeploymentTest < Minitest::Test
   end
 
   def test_Nginxメンテナンスは通常routeを停止しreadinessを除外する
-    default_server_suffix = ''
-    config = @config
-    rendered = ERB.new(File.read(File.join(ROOT, 'templates/nginx/lan.conf.erb'))).result(binding)
+    rendered = MitsubachiInfra::Nginx.new(config: @config, runner: Runner.new, repo_root: ROOT).render(mode: 'lan')
     assert_includes rendered, "-f #{@maintenance_path}"
     assert_includes rendered, 'return 503'
     assert_includes rendered, 'location = /api/health/ready'
