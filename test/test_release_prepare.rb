@@ -25,7 +25,8 @@ class ReleasePrepareTest < Minitest::Test
     def deploy(*command, chdir: nil, env: {}, **)
       @commands << command
       case command
-      in ['git', *] then execute(command, chdir)
+      # rbenv 自体の取得は、このテストの対象ではない。
+      in ['git', *arguments] if arguments.none? { |argument| argument.include?('rbenv') } then execute(command, chdir)
       in ['node' | 'npm', '--version'] then result(node_version)
       in ['bundle', 'check'] then result(status: bundle_complete ? 0 : 1)
       in %w[npm run build]
