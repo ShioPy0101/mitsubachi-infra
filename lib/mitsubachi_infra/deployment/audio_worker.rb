@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
+require 'digest'
 require 'tmpdir'
 require_relative '../audio_worker_environment'
 require_relative '../errors'
+require_relative 'build_record'
+require_relative 'prepared_release'
 require_relative 'release_manager'
 
 module MitsubachiInfra
@@ -13,6 +16,9 @@ module MitsubachiInfra
       INTERNAL_UNIT = 'mitsubachi-ai-internal.service'
       SOCKET = '/run/mitsubachi-ai-internal/ruby.sock'
       ROOT = '/opt/mitsubachi-go'
+      BINARIES = %w[audio-worker audio-export].freeze
+      # ビルド方法を変えたら増やす。ソースが同じでも作り直す。
+      BUILD_RECIPE = 1
 
       def initialize(config:, runner:, logger: $stderr, root: ROOT, env_path: AudioWorkerEnvironment::PATH)
         @config = config
@@ -23,7 +29,8 @@ module MitsubachiInfra
         @manager = ReleaseManager.new(root: root, runner: runner, keep: settings.fetch('keep_releases'))
       end
 
-      def prepare(ref:, env_file: nil, release_id: nil)
+      # reuse を指定すると、入力も成果物も前回と同じ場合に稼働中のリリースを返す。
+      def prepare(ref:, env_file: nil, release_id: nil, reuse: false)
         validate!(ref: ref, env_file: env_file)
         if @runner.dry_run
           @logger.puts('[DRY-RUN] build Go audio-worker, migrate AI database, activate and check both AI services')
@@ -39,6 +46,12 @@ module MitsubachiInfra
           raise Error, 'could not resolve Go revision' unless sha.match?(/\A[0-9a-f]{40}\z/i)
 
           deploy('git', 'checkout', '--detach', sha, chdir: build)
+          inputs = build_inputs(build)
+          schema = Digest::SHA256.hexdigest(deploy('git', 'ls-files', '--stage', '--', '*.sql', chdir: build).stdout)
+          current = @manager.current_release
+          reason = reuse ? rebuild_reason(current, inputs) : 'rebuild requested'
+          return PreparedRelease.new(path: current, revision: sha) unless reason
+
           binary = File.join(build, 'audio-worker')
           deploy('go', 'build', '-mod=readonly', '-trimpath', '-o', binary, './cmd/audio-worker', chdir: build, timeout: 1800)
           export_binary = File.join(build, 'audio-export')
@@ -47,7 +60,9 @@ module MitsubachiInfra
           @runner.run('install', '-d', '-o', 'root', '-g', 'root', '-m', '0755', release)
           @runner.run('install', '-o', 'root', '-g', 'root', '-m', '0755', binary, File.join(release, 'audio-worker'))
           @runner.run('install', '-o', 'root', '-g', 'root', '-m', '0755', export_binary, File.join(release, 'audio-export'))
-          [release, sha]
+          BuildRecord.write(release, inputs, artifacts: { binaries: binary_digests(release), schema: schema })
+          PreparedRelease.new(path: release, revision: sha, rebuild_reason: reason,
+                              schema_changed: BuildRecord.read(current)&.dig('artifacts', 'schema') != schema)
         end
       end
 
@@ -103,10 +118,34 @@ module MitsubachiInfra
         @runner.run('systemctl', 'is-active', '--quiet', EXPORT_UNIT) if export_available?
       end
 
-      def restart
-        @runner.run('systemctl', 'restart', INTERNAL_UNIT, UNIT)
+      # INTERNAL_UNIT は Rails のコードで動く。Go だけの変更では止めない。
+      def restart(internal: true)
+        @runner.run('systemctl', 'restart', *(internal ? [INTERNAL_UNIT] : []), UNIT)
         @runner.run('systemctl', 'restart', EXPORT_UNIT) if export_available?
         check!
+      end
+
+      # 再起動が必要な理由を、Rails のコードで動く内部 API と Go のワーカーに分けて返す。
+      # 内部 API を再起動すると、systemd の Requires= によりワーカーも止まる。
+      def restart_reasons(service_state:, backend_files:, backend_reason:, worker_reason:, changed_units:)
+        internal = backend_reason || unit_reason(INTERNAL_UNIT, changed_units) ||
+                   service_state.restart_reason(INTERNAL_UNIT, files: backend_files)
+        units = [UNIT, *(export_available? ? [EXPORT_UNIT] : [])]
+        worker = internal || worker_reason
+        units.each do |unit|
+          worker ||= unit_reason(unit, changed_units) ||
+                     service_state.restart_reason(unit, files: [@manager.current_link, @env_path])
+        end
+        { internal: internal, worker: worker }
+      end
+
+      # 指定された環境ファイルが、配置済みの内容を変えるかどうか。
+      def environment_changed?(env_file)
+        return false unless env_file
+
+        @environment.validate(env_file) != @environment.validate(@env_path)
+      rescue ValidationError
+        true
       end
 
       def enable
@@ -129,8 +168,10 @@ module MitsubachiInfra
       end
 
       def deploy_release(ref:, env_file:, host:)
-        release, = prepare(ref: ref, env_file: env_file)
+        prepared = prepare(ref: ref, env_file: env_file)
         return if @runner.dry_run
+
+        release = prepared.path
 
         was_active = active?
         host.prepare_audio
@@ -153,6 +194,32 @@ module MitsubachiInfra
       end
 
       private
+
+      def unit_reason(unit, changed_units)
+        "#{unit} definition changed" if changed_units.include?(unit)
+      end
+
+      def build_inputs(source)
+        {
+          recipe: BUILD_RECIPE,
+          tree: deploy('git', 'rev-parse', '--verify', 'HEAD^{tree}', chdir: source).stdout.strip,
+          go: deploy('go', 'version', chdir: source).stdout.strip
+        }
+      end
+
+      def rebuild_reason(current, inputs)
+        BuildRecord.rebuild_reason(current, inputs) || begin
+          recorded = BuildRecord.read(current).dig('artifacts', 'binaries')
+          'installed binaries differ from the build record' unless recorded == binary_digests(current)
+        end
+      end
+
+      def binary_digests(release)
+        BINARIES.to_h do |name|
+          path = File.join(release, name)
+          [name, File.executable?(path) ? Digest::SHA256.file(path).hexdigest : nil]
+        end
+      end
 
       def export_available?
         File.executable?(File.join(@manager.current_link, 'audio-export'))

@@ -55,6 +55,10 @@ module MitsubachiInfra
         'update_marker' => '/run/mitsubachi-infra/update-in-progress',
         'api_service' => 'mitsubachi-api.service',
         'worker_service' => 'mitsubachi-worker.service',
+        # 稼働中のサーバーで同時に準備するコンポーネントの数。1 にすると順番に準備する。
+        'prepare_concurrency' => 2,
+        # 音声ワーカーを止める前に、処理中のジョブを待つ上限。0 なら待たない。
+        'audio_drain_seconds' => 300,
         'smoke_test' => {
           'command' => %w[npm run smoke:production],
           'credentials_task' => 'deployment:prepare_smoke_test_credentials',
@@ -313,6 +317,10 @@ module MitsubachiInfra
       end
       %w[api_service worker_service].each { |key| present!(release[key], "release.#{key}") }
       positive_integer!(release.fetch('minimum_free_kb'), 'release.minimum_free_kb')
+      positive_integer!(release.fetch('prepare_concurrency'), 'release.prepare_concurrency')
+      unless release['audio_drain_seconds'].is_a?(Integer) && release['audio_drain_seconds'] >= 0
+        raise ValidationError, 'release.audio_drain_seconds must be zero or a positive integer'
+      end
       smoke = release.fetch('smoke_test')
       unless smoke['command'].is_a?(Array) && smoke['command'].any? && smoke['command'].all? { |part| !part.to_s.empty? }
         raise ValidationError, 'release.smoke_test.command must be a non-empty argv array'
