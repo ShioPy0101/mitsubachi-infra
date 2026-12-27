@@ -35,7 +35,8 @@ module MitsubachiInfra
         @smoke_tester = smoke_tester || SmokeTester.new(config: config, runner: runner, logger: logger)
         @rails = RailsCommand.new(config: config, runner: runner)
         @maintenance = maintenance || Maintenance.new(path: release_config.fetch('maintenance_flag'), runner: runner,
-                                                                                                      logger: logger)
+                                                      update_marker: release_config.fetch('update_marker'),
+                                                      logger: logger)
         @database_backup = database_backup || DatabaseBackup.new(config: config, runner: runner,
                                                                  rails_command: @rails, logger: logger)
         @migration = migration || Migration.new(rails_command: @rails, runner: runner)

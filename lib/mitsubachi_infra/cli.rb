@@ -185,12 +185,13 @@ module MitsubachiInfra
       OptionParser.new.parse!(@argv)
       @config.validate!
       manager = Deployment::Maintenance.new(path: @config.fetch('release').fetch('maintenance_flag'),
+                                             update_marker: @config.fetch('release').fetch('update_marker'),
                                              runner: @runner, logger: $stderr)
       case action
       when 'enable' then locked { manager.enable }
       when 'disable' then locked { manager.disable }
       when 'status'
-        puts(manager.enabled? ? 'enabled' : 'disabled')
+        puts(manager.enabled? ? "enabled (#{manager.kind})" : 'disabled')
       else raise ValidationError, 'maintenance command must be enable, disable, or status'
       end
     end

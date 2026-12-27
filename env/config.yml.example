@@ -40,6 +40,7 @@ release:
   backup_root: /var/backups/mitsubachi/releases
   minimum_free_kb: 1048576
   maintenance_flag: /var/lib/mitsubachi/maintenance.enabled
+  update_marker: /run/mitsubachi-infra/update-in-progress
   api_service: mitsubachi-api.service
   worker_service: mitsubachi-worker.service
   smoke_test:

@@ -52,6 +52,7 @@ module MitsubachiInfra
         'backup_root' => '/var/backups/mitsubachi/releases',
         'minimum_free_kb' => 1_048_576,
         'maintenance_flag' => '/var/lib/mitsubachi/maintenance.enabled',
+        'update_marker' => '/run/mitsubachi-infra/update-in-progress',
         'api_service' => 'mitsubachi-api.service',
         'worker_service' => 'mitsubachi-worker.service',
         'smoke_test' => {
@@ -305,7 +306,7 @@ module MitsubachiInfra
 
     def validate_release!
       release = data.fetch('release')
-      %w[backup_root maintenance_flag].each do |key|
+      %w[backup_root maintenance_flag update_marker].each do |key|
         value = release.fetch(key).to_s
         raise ValidationError, "release.#{key} must be absolute" unless value.start_with?('/')
         reject_traversal!(value, "release.#{key}")
