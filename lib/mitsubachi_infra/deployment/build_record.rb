@@ -32,6 +32,8 @@ module MitsubachiInfra
         record = read(release)
         return 'current release has no build record' unless record
 
+        return 'source tree is unknown' unless inputs[:tree].to_s.match?(/\A[0-9a-f]{40,64}\z/)
+
         wanted = digest_values(inputs)
         changed = (wanted.keys | record['inputs'].keys).reject { |key| wanted[key] == record['inputs'][key] }
         changed.empty? ? nil : "changed: #{changed.join(', ')}"

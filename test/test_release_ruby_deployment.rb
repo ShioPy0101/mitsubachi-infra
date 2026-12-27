@@ -166,7 +166,8 @@ class ReleaseRubyDeploymentTest < Minitest::Test
   def test_coordinated_release_prepares_ruby_and_bundler_before_boot
     release = Release.new(config: @config, runner: @runner, logger: StringIO.new)
     release.candidate = @new
-    assert_equal [@new, 'a' * 40], release.send(:prepare_backend, 'candidate', 'main')
+    prepared = release.send(:prepare_backend, 'candidate', 'main')
+    assert_equal [@new, 'a' * 40, false], [prepared.path, prepared.revision, prepared.reused?]
     commands = @runner.calls.map(&:first)
     assert_includes commands, %w[rbenv install 3.4.11]
     assert_includes commands, %w[gem install bundler --version 2.6.9 --no-document]

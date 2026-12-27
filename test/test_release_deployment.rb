@@ -4,6 +4,7 @@ require 'fileutils'
 require 'json'
 require 'minitest/autorun'
 require 'stringio'
+require 'timeout'
 require 'tmpdir'
 
 ROOT = File.expand_path('..', __dir__) unless defined?(ROOT)
@@ -79,17 +80,29 @@ class ReleaseDeploymentTest < Minitest::Test
   class AudioWorker
     attr_reader :calls
 
-    def initialize(fail_at: nil)
+    def initialize(fail_at: nil, active: false, reused: false, schema_changed: false, stale: nil)
       @fail_at = fail_at
+      @active = active
+      @prepared = MitsubachiInfra::Deployment::PreparedRelease.new(
+        path: '/unused', revision: 'go-sha', rebuild_reason: ('changed: tree' unless reused), schema_changed: schema_changed
+      )
+      @stale = stale
       @calls = []
     end
 
-    def active? = false
+    def active? = @active
     def validate!(**) = record(:validate)
-    def prepare(**) = (record(:prepare); ['/unused', 'go-sha'])
+    def prepare(**) = (record(:prepare); @prepared)
+    def environment_changed?(_path) = false
+    def discard(_release_id) = nil
+
+    def restart_reasons(backend_reason:, worker_reason:, **)
+      { internal: backend_reason, worker: backend_reason || worker_reason || @stale }
+    end
+
     def migrate(*) = record(:migrate)
     def activate(*) = (record(:activate); [proc { record(:restore) }, '/old-go'])
-    def restart = record(:restart)
+    def restart(internal: true) = record(internal ? :restart : :restart_worker_only)
     def recover(path, was_active:) = record([:recover, path, was_active])
     def enable = record(:enable)
     def cleanup(*) = record(:cleanup)
@@ -101,17 +114,27 @@ class ReleaseDeploymentTest < Minitest::Test
   end
 
   class Host
+    attr_reader :applied
+
+    def initialize(changed_units: [])
+      @changed_units = changed_units
+    end
+
     def prepare_audio; end
-    def apply(**); end
+    def changed_units(**) = @changed_units
+    def apply(**options) = (@applied = options; false)
   end
 
   class Migration
     attr_reader :calls
 
-    def initialize(fail_at: nil)
+    def initialize(fail_at: nil, pending: %w[primary])
       @fail_at = fail_at
+      @pending = pending
       @calls = []
     end
+
+    def pending(release:) = @pending
 
     def snapshot!(release:, output:)
       call(:snapshot)
@@ -194,20 +217,25 @@ class ReleaseDeploymentTest < Minitest::Test
   end
 
   class TestRelease < MitsubachiInfra::Deployment::Release
-    attr_accessor :fail_frontend_switch
+    attr_accessor :fail_frontend_switch, :reuse_backend, :reuse_frontend, :during_prepare
 
     private
 
     def prepare_backend(release_id, _ref)
-      release = File.join(backend_root, 'releases', release_id)
-      FileUtils.mkdir_p(release)
-      [release, 'a' * 40]
+      during_prepare&.call(:backend)
+      prepared(backend_root, release_id, 'a' * 40, reuse_backend)
     end
 
     def prepare_frontend(release_id, _ref)
-      release = File.join(frontend_root, 'releases', release_id)
-      FileUtils.mkdir_p(release)
-      [release, 'b' * 40]
+      during_prepare&.call(:frontend)
+      prepared(frontend_root, release_id, 'b' * 40, reuse_frontend)
+    end
+
+    def prepared(root, release_id, revision, reuse)
+      path = reuse ? current_release(root) : File.join(root, 'releases', release_id)
+      FileUtils.mkdir_p(path)
+      MitsubachiInfra::Deployment::PreparedRelease.new(path: path, revision: revision,
+                                                       rebuild_reason: ('changed: tree' unless reuse))
     end
 
     def frontend_manager
@@ -225,6 +253,7 @@ class ReleaseDeploymentTest < Minitest::Test
     @frontend = File.join(@root, 'frontend')
     @backup_root = File.join(@root, 'backups')
     @maintenance_path = File.join(@root, 'maintenance.enabled')
+    @update_marker = File.join(@root, 'run', 'update')
     [@backend, @frontend].each do |root|
       old = File.join(root, 'releases', 'old')
       FileUtils.mkdir_p(old)
@@ -241,6 +270,7 @@ class ReleaseDeploymentTest < Minitest::Test
                    'rails_env' => File.join(@root, 'rails.env'), 'frontend_env' => File.join(@root, 'frontend.env'),
                    'server_id' => File.join(@root, 'server-id') },
       'release' => { 'backup_root' => @backup_root, 'maintenance_flag' => @maintenance_path,
+                     'update_marker' => @update_marker,
                      'smoke_test' => { 'credentials_file' => credentials, 'removed_manifest' => manifest,
                                        'command' => ['smoke'], 'timeout_seconds' => 10 } }
     })
@@ -251,14 +281,17 @@ class ReleaseDeploymentTest < Minitest::Test
   end
 
   def build_release(backup: Backup.new, migration: Migration.new, health: Health.new, smoke: Smoke.new,
-                    diagnostics: Diagnostics.new, dry_run: false, audio: nil, host: nil)
-    runner = Runner.new(dry_run: dry_run)
+                    diagnostics: Diagnostics.new, dry_run: false, audio: nil, host: nil, fresh: false,
+                    runner: Runner.new(dry_run: dry_run), audio_jobs: nil)
     maintenance = MitsubachiInfra::Deployment::Maintenance.new(path: @maintenance_path, runner: runner,
-                                                               logger: StringIO.new)
+                                                               update_marker: @update_marker, logger: StringIO.new)
+    state = Object.new
+    state.define_singleton_method(:restart_reason) { |unit, files:| "#{unit} is stale" if files.any? && !fresh }
     release = TestRelease.new(config: @config, runner: runner, logger: StringIO.new, preflight: Preflight.new,
                               database_backup: backup, migration: migration, health: health,
                               smoke_tester: smoke, diagnostics: diagnostics, maintenance: maintenance,
-                              lock: proc { |&block| block.call }, audio_worker: audio, host_configuration: host)
+                              lock: proc { |&block| block.call }, audio_worker: audio, host_configuration: host,
+                              service_state: state, audio_jobs: audio_jobs)
     [release, runner]
   end
 
@@ -292,7 +325,8 @@ class ReleaseDeploymentTest < Minitest::Test
     assert_raises(MitsubachiInfra::Error) do
       release.deploy(backend_ref: 'backend-ref', frontend_ref: 'frontend-ref', go_ref: 'go-ref')
     end
-    assert_equal [:validate, :prepare, :migrate, :activate, :restart, :restore, [:recover, '/old-go', false]], audio.calls
+    assert_equal [:validate, :prepare, :migrate, :activate, :restart, :restore, [:recover, '/old-go', false]],
+                 audio.calls
     assert_equal 'old', File.basename(File.realpath(File.join(@backend, 'current')))
     assert_equal 'old', File.basename(File.realpath(File.join(@frontend, 'current')))
     assert_equal 'succeeded', report.fetch('application_rollback')
@@ -322,7 +356,8 @@ class ReleaseDeploymentTest < Minitest::Test
     release, = build_release(backup: Backup.new(error: MitsubachiInfra::Error.new('backup failed')),
                              migration: migration)
     assert_raises(MitsubachiInfra::Error) { deploy(release) }
-    assert_empty migration.calls
+    # 件数の記録は読み取りだけなので、バックアップと同時に動いてよい。
+    assert_empty migration.calls - [:snapshot]
     refute File.exist?(@maintenance_path)
     assert_equal 'database_backup', report.fetch('failed_step')
   end
@@ -403,6 +438,188 @@ class ReleaseDeploymentTest < Minitest::Test
     refute File.exist?(@maintenance_path)
     assert_empty Dir.glob(File.join(@backup_root, '*'))
     assert_empty runner.commands
+  end
+
+  def test_準備は停止前に並列で終え停止中はDBと切り替えに限る
+    states = Queue.new
+    both = Queue.new
+    release, = build_release
+    release.during_prepare = lambda do |name|
+      both << name
+      # 両方が同時に動いていなければ、ここで時間切れになる。
+      Timeout.timeout(5) { sleep 0.01 until both.size == 2 }
+      states << File.exist?(@maintenance_path)
+    end
+    result = deploy(release)
+
+    assert_equal [false, false], [states.pop, states.pop]
+    phases = result.fetch(:steps).group_by { |step| step.fetch(:phase) }.transform_values { |steps| steps.map { |step| step.fetch(:name) } }
+    assert_equal %w[backend_prepare change_detection frontend_prepare preflight], phases.fetch('preparation').sort
+    assert_equal %w[database_backup database_migration maintenance_disable maintenance_enable migration_verification
+                    nginx_reload pre_migration_snapshot readiness_health_check release_switch service_restart
+                    smoke_credentials smoke_test], phases.fetch('maintenance').sort
+  end
+
+  def test_準備に失敗したら停止せず使わないリリースを消す
+    backup = Backup.new
+    release, runner = build_release(backup: backup)
+    release.during_prepare = ->(name) { raise MitsubachiInfra::Error, 'build failed' if name == :frontend }
+    assert_raises(MitsubachiInfra::Error) { deploy(release) }
+
+    assert_equal 'frontend_prepare', report.fetch('failed_step')
+    assert_empty report.fetch('maintenance')
+    assert_empty backup.calls
+    assert_empty runner.commands.select { |command| command.first == 'systemctl' }
+    [@backend, @frontend].each { |root| assert_equal %w[old], Dir.children(File.join(root, 'releases')) }
+  end
+
+  def test_未適用のmigrationがなければバックアップと検証を停止前に終える
+    migration = Migration.new(pending: [])
+    release, = build_release(migration: migration)
+    result = deploy(release)
+
+    assert_equal %i[verify prepare_smoke_credentials], migration.calls
+    before = result.fetch(:steps).select { |step| step.fetch(:phase) == 'preparation' }.map { |step| step.fetch(:name) }
+    assert_equal %w[migration_verification database_backup smoke_credentials], before.last(3)
+    skipped = result.fetch(:skipped_steps).to_h { |step| step.values_at(:name, :reason) }
+    assert_equal 'no pending migrations', skipped.fetch('database_migration')
+  end
+
+  def test_検証に失敗したリリースはmigrationがなければ停止も切り替えもしない
+    release, = build_release(migration: Migration.new(pending: [], fail_at: :verify))
+    assert_raises(MitsubachiInfra::Error) { deploy(release) }
+    refute File.exist?(@maintenance_path)
+    assert_empty report.fetch('maintenance').slice('enabled_at')
+    assert_equal 'old', File.basename(File.realpath(File.join(@backend, 'current')))
+  end
+
+  def test_変更がなければ停止も切り替えも再起動もせず動作確認だけを行う
+    release, runner = build_release(migration: Migration.new(pending: []), fresh: true, host: Host.new)
+    release.reuse_backend = release.reuse_frontend = true
+    result = deploy(release)
+
+    assert_equal 'succeeded', result.fetch(:status)
+    refute result.fetch(:maintenance).key?(:enabled_at)
+    assert_empty runner.commands.select { |command| %w[systemctl nginx].include?(command.first) }
+    names = result.fetch(:completed_steps)
+    assert_includes names, 'database_backup'
+    assert_includes names, 'smoke_test'
+    skipped = result.fetch(:skipped_steps).map { |step| step.fetch(:name) }
+    %w[backend_build frontend_build maintenance api_restart worker_restart nginx_reload].each do |name|
+      assert_includes skipped, name
+    end
+  end
+
+  def test_フロントエンドだけの変更ではサービスを再起動しない
+    audio = AudioWorker.new(active: true, reused: true)
+    release, runner = build_release(migration: Migration.new(pending: []), fresh: true, host: Host.new, audio: audio)
+    release.reuse_backend = true
+    result = release.deploy(backend_ref: 'b', frontend_ref: 'f', go_ref: 'g')
+
+    assert_equal %i[validate prepare enable], audio.calls
+    assert_empty runner.commands.select { |command| command.first == 'systemctl' }
+    assert_equal 'old', File.basename(File.realpath(File.join(@backend, 'current')))
+    refute_equal 'old', File.basename(File.realpath(File.join(@frontend, 'current')))
+    assert result.fetch(:maintenance).key?(:elapsed_seconds)
+  end
+
+  def test_フロントエンドだけの失敗では動いているサービスに触らず切り戻す
+    audio = AudioWorker.new(active: true, reused: true)
+    release, runner = build_release(migration: Migration.new(pending: []), fresh: true, host: Host.new, audio: audio,
+                                    smoke: Smoke.new(fail: true))
+    release.reuse_backend = true
+    assert_raises(MitsubachiInfra::Error) { release.deploy(backend_ref: 'b', frontend_ref: 'f', go_ref: 'g') }
+
+    assert_equal 'succeeded', report.fetch('application_rollback')
+    assert_equal 'old', File.basename(File.realpath(File.join(@frontend, 'current')))
+    refute(runner.commands.any? { |command| command[0, 2] == %w[systemctl restart] })
+    assert File.exist?(@maintenance_path)
+  end
+
+  def test_リリースが同じでも設定が変わったサービスだけを再起動する
+    host = Host.new(changed_units: ['mitsubachi-worker.service'])
+    release, runner = build_release(migration: Migration.new(pending: []), fresh: true, host: host)
+    release.reuse_backend = release.reuse_frontend = true
+    result = deploy(release)
+
+    restarts = runner.commands.select { |command| command[0, 2] == %w[systemctl restart] }
+    assert_equal [%w[systemctl restart mitsubachi-worker.service]], restarts
+    assert host.applied.fetch(:daemon_reload)
+    assert result.fetch(:maintenance).key?(:disabled_at)
+  end
+
+  def test_Goだけの変更ではRailsを再起動せずSQLが変わるときだけ停止中にバックアップする
+    { false => 'preparation', true => 'maintenance' }.each do |schema_changed, phase|
+      audio = AudioWorker.new(active: true, schema_changed: schema_changed)
+      jobs = Object.new
+      jobs.define_singleton_method(:wait_until_idle) { |_limit| 1 }
+      release, runner = build_release(migration: Migration.new(pending: []), fresh: true, host: Host.new, audio: audio,
+                                      audio_jobs: jobs)
+      release.reuse_backend = release.reuse_frontend = true
+      result = release.deploy(backend_ref: 'b', frontend_ref: 'f', go_ref: 'g')
+
+      assert_equal %i[validate prepare migrate activate restart_worker_only enable cleanup], audio.calls
+      refute(runner.commands.any? { |command| command[0, 2] == %w[systemctl restart] })
+      backup = result.fetch(:steps).find { |step| step.fetch(:name) == 'database_backup' }
+      assert_equal phase, backup.fetch(:phase)
+      drain = result.fetch(:steps).find { |step| step.fetch(:name) == 'audio_drain' }
+      assert_equal 'preparation', drain.fetch(:phase)
+      assert_equal({ running_before_restart: 1 }, result.fetch(:audio_jobs))
+    end
+  end
+
+  def test_運用者のメンテナンスは成功しても失敗しても解除しない
+    maintenance = MitsubachiInfra::Deployment::Maintenance.new(path: @maintenance_path, update_marker: @update_marker,
+                                                               runner: Runner.new, logger: StringIO.new)
+    maintenance.enable
+    release, = build_release
+    result = deploy(release)
+    assert_equal 'maintenance', maintenance.kind
+    assert result.fetch(:maintenance).fetch(:kept_existing)
+    assert result.fetch(:maintenance).fetch(:still_enabled)
+
+    failing, = build_release(backup: Backup.new(error: MitsubachiInfra::Error.new('backup failed')))
+    assert_raises(MitsubachiInfra::Error) { deploy(failing) }
+    assert_equal 'maintenance', maintenance.kind
+  end
+
+  def test_失敗で残った停止はアップデート中と表示せず次の成功で解除する
+    release, = build_release(migration: Migration.new(fail_at: :migrate))
+    assert_raises(MitsubachiInfra::Error) { deploy(release) }
+    assert File.exist?(@maintenance_path)
+    refute File.exist?(@update_marker)
+
+    # 引き継いだ停止は、migration 前の失敗でも解除しない。
+    failing, = build_release(backup: Backup.new(error: MitsubachiInfra::Error.new('backup failed')))
+    assert_raises(MitsubachiInfra::Error) { deploy(failing) }
+    assert File.exist?(@maintenance_path)
+
+    succeeding, = build_release(migration: Migration.new(pending: []), fresh: true, host: Host.new)
+    succeeding.reuse_backend = succeeding.reuse_frontend = true
+    assert_equal :inherited, deploy(succeeding).fetch(:maintenance).fetch(:origin)
+    refute File.exist?(@maintenance_path)
+  end
+
+  def test_中断されたらアップデートの表示をやめ記録を残す
+    smoke = Object.new
+    smoke.define_singleton_method(:run!) { |**_options| raise Interrupt }
+    release, = build_release(smoke: smoke)
+    assert_raises(Interrupt) { deploy(release) }
+    assert File.exist?(@maintenance_path)
+    refute File.exist?(@update_marker)
+    assert_equal 'interrupted', report.fetch('status')
+    assert report.fetch('maintenance').fetch('still_enabled')
+  end
+
+  def test_全体と停止の時間と省略の理由をログとレポートに残す
+    logger = StringIO.new
+    release, = build_release(migration: Migration.new(pending: []))
+    release.instance_variable_set(:@logger, logger)
+    result = deploy(release)
+
+    assert_operator result.fetch(:elapsed_seconds), :>=, result.fetch(:maintenance).fetch(:elapsed_seconds)
+    assert_match(/\[REPORT\] status=succeeded total=[\d.]+s maintenance=[\d.]+s$/, logger.string)
+    assert_match(/\[REPORT\] skipped +database_migration +no pending migrations$/, logger.string)
   end
 
   def test_デプロイロックは多重実行を拒否する

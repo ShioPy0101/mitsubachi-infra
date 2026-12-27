@@ -68,6 +68,7 @@ jobs:
         run: |
           ruby -Itest test/test_deployment_state.rb
           ruby -Itest test/test_audio_deployment.rb
+          ruby -Itest test/test_release_prepare.rb
 
       - name: シェル統合テストを実行
         run: bash test/run_shell_tests.sh

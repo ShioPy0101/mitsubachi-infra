@@ -193,6 +193,11 @@ module MitsubachiInfra
         @manager.cleanup(protected_paths: [previous_release].compact)
       end
 
+      def discard(release_id)
+        path = File.join(@manager.releases_dir, release_id)
+        FileUtils.rm_rf(path) unless @manager.current_release == path
+      end
+
       private
 
       def unit_reason(unit, changed_units)
