@@ -92,6 +92,10 @@ module MitsubachiInfra
         ready = "#{@config.fetch('backend').fetch('health_path')}/ready"
         raise Error, "active Nginx config does not contain maintenance flag #{flag}; run configure first" unless rendered.include?(flag)
         raise Error, "active Nginx config does not expose readiness during maintenance: #{ready}" unless rendered.include?(ready)
+        return if rendered.include?(@config.fetch('release').fetch('update_marker'))
+
+        # 停止自体は今の設定でも働く。専用の画面は、この設定を配置した後の停止から表示される。
+        @logger.puts('[PREFLIGHT] active Nginx config has no maintenance page yet; run install first to show it')
       end
 
       def check_service!(service)

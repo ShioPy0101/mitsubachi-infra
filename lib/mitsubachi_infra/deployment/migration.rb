@@ -9,6 +9,20 @@ module MitsubachiInfra
       ZERO_KEYS = %w[users_without_membership duplicate_memberships organization_mismatches
                      unmigrated_count duplicate_count mismatch_count].freeze
 
+      # 本番の Rails は標準出力へログも書くため、印のある行だけを結果として読む。
+      PENDING_PREFIX = 'MITSUBACHI_PENDING_MIGRATIONS='
+      PENDING_SCRIPT = <<~RUBY
+        require "json"
+        configs = ActiveRecord::Base.configurations.configs_for(env_name: Rails.env)
+        raise "no database configurations" if configs.empty?
+        pending = configs.select do |config|
+          ActiveRecord::Base.establish_connection(config)
+          pool = ActiveRecord::Base.connection_pool
+          !pool.schema_migration.table_exists? || pool.migration_context.needs_migration?
+        end
+        puts "\n#{PENDING_PREFIX}\#{JSON.generate(pending.map(&:name))}"
+      RUBY
+
       def initialize(rails_command:, runner:)
         @rails_command = rails_command
         @runner = runner
@@ -17,6 +31,16 @@ module MitsubachiInfra
       def snapshot!(release:, output:)
         task!('deployment:pre_migration_snapshot', release: release, output: output)
         parse_json!(output)
+      end
+
+      # 未適用の migration を持つ接続名を返す。判定だけを行い、DB は変更しない。
+      # schema_migrations の無い DB は、db:migrate が schema を読み込む対象なので未適用に含める。
+      def pending(release:)
+        output = @rails_command.runner(PENDING_SCRIPT, release: release, timeout: 300).stdout
+        line = output.lines.reverse.find { |text| text.start_with?(PENDING_PREFIX) }
+        raise Error, 'could not determine pending migrations' unless line
+
+        JSON.parse(line.delete_prefix(PENDING_PREFIX))
       end
 
       def migrate!(release:)

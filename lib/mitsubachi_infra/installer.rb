@@ -33,6 +33,7 @@ module MitsubachiInfra
       lib/mitsubachi_infra/installer.rb
       lib/mitsubachi_infra/audio_worker_environment.rb
       lib/mitsubachi_infra/nginx.rb
+      lib/mitsubachi_infra/maintenance_page.rb
       lib/mitsubachi_infra/systemd.rb
       lib/mitsubachi_infra/frontend_env.rb
       lib/mitsubachi_infra/health_check.rb
@@ -40,15 +41,19 @@ module MitsubachiInfra
       lib/mitsubachi_infra/server_identity.rb
       lib/mitsubachi_infra/rails_command.rb
       lib/mitsubachi_infra/deployment/database_backup.rb
+      lib/mitsubachi_infra/deployment/audio_jobs.rb
       lib/mitsubachi_infra/deployment/audio_worker.rb
+      lib/mitsubachi_infra/deployment/build_record.rb
       lib/mitsubachi_infra/deployment/host_configuration.rb
       lib/mitsubachi_infra/deployment/diagnostics.rb
       lib/mitsubachi_infra/deployment/maintenance.rb
       lib/mitsubachi_infra/deployment/migration.rb
       lib/mitsubachi_infra/deployment/preflight.rb
+      lib/mitsubachi_infra/deployment/prepared_release.rb
       lib/mitsubachi_infra/deployment/release.rb
       lib/mitsubachi_infra/deployment/release_manager.rb
       lib/mitsubachi_infra/deployment/release_report.rb
+      lib/mitsubachi_infra/deployment/service_state.rb
       lib/mitsubachi_infra/deployment/smoke_tester.rb
       lib/mitsubachi_infra/deployment/step_result.rb
       templates/nginx/nginx.conf.erb
@@ -56,6 +61,11 @@ module MitsubachiInfra
       templates/nginx/lan.conf.erb
       templates/nginx/public_http_challenge.conf.erb
       templates/nginx/public_https.conf.erb
+      templates/maintenance/page.html.erb
+      templates/maintenance/bee.webp
+      templates/maintenance/wash.webp
+      templates/maintenance/zen-kaku-gothic-new-500.woff2
+      templates/maintenance/zen-kaku-gothic-new-700.woff2
       templates/env/frontend.env.erb
       templates/systemd/mitsubachi-api.service.erb
       templates/systemd/mitsubachi-jobs.service.erb

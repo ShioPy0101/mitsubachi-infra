@@ -27,25 +27,51 @@ module MitsubachiInfra
         @runner.run('getent', 'group', 'mitsubachi-files')
       end
 
-      def apply(backend: false, frontend: false, audio: false)
-        if audio
-          install_unit(AudioWorker::INTERNAL_UNIT, 'mitsubachi-ai-internal.service.erb')
-          install_unit(AudioWorker::UNIT, 'mitsubachi-audio-worker.service.erb')
-          install_unit(AudioWorker::EXPORT_UNIT, 'mitsubachi-audio-export.service.erb')
-        end
-        if backend
-          release = @config.fetch('release')
-          install_unit(release.fetch('api_service'), 'mitsubachi-api.service.erb')
-          install_unit(release.fetch('worker_service'), 'mitsubachi-jobs.service.erb')
-        end
-        Systemd.new(runner: @runner).daemon_reload if backend || audio
-        return unless frontend
+      # 配置すると内容が変わる unit。ファイルは変更しない。
+      def changed_units(backend: false, audio: false)
+        units(backend: backend, audio: audio).reject do |unit, template|
+          File.file?(unit_path(unit)) && File.read(unit_path(unit)) == render_unit(template)
+        end.keys
+      end
+
+      # Nginx を reload したときだけ true を返す。
+      def apply(backend: false, frontend: false, audio: false, daemon_reload: backend || audio)
+        units(backend: backend, audio: audio).each { |unit, template| install_unit(unit, template) }
+        Systemd.new(runner: @runner).daemon_reload if daemon_reload
+        return false unless frontend
 
         mode = @config.public? ? 'public_https' : 'lan'
         Nginx.new(config: @config, runner: @runner, repo_root: @repo_root, logger: @logger).install(mode: mode)
       end
 
       private
+
+      def units(backend:, audio:)
+        release = @config.fetch('release')
+        {
+          **(audio ? {
+            AudioWorker::INTERNAL_UNIT => 'mitsubachi-ai-internal.service.erb',
+            AudioWorker::UNIT => 'mitsubachi-audio-worker.service.erb',
+            AudioWorker::EXPORT_UNIT => 'mitsubachi-audio-export.service.erb'
+          } : {}),
+          **(backend ? {
+            release.fetch('api_service') => 'mitsubachi-api.service.erb',
+            release.fetch('worker_service') => 'mitsubachi-jobs.service.erb'
+          } : {})
+        }
+      end
+
+      def unit_path(unit)
+        unless unit.match?(/\A[[:alnum:]_.@-]+\.service\z/)
+          raise ValidationError, 'invalid systemd service name'
+        end
+
+        File.join(@systemd_root, unit)
+      end
+
+      def render_unit(template)
+        ERB.new(File.read(File.join(@repo_root, 'templates', 'systemd', template)), trim_mode: '-').result(binding)
+      end
 
       def ensure_group(name)
         return if @runner.run('getent', 'group', name, allow_failure: true).success?
@@ -54,12 +80,8 @@ module MitsubachiInfra
       end
 
       def install_unit(unit, template)
-        unless unit.match?(/\A[[:alnum:]_.@-]+\.service\z/)
-          raise ValidationError, 'invalid systemd service name'
-        end
-        path = File.join(@systemd_root, unit)
-        content = ERB.new(File.read(File.join(@repo_root, 'templates', 'systemd', template)),
-                          trim_mode: '-').result(binding)
+        path = unit_path(unit)
+        content = render_unit(template)
         return if File.file?(path) && File.read(path) == content
         return @logger.puts("[DRY-RUN] write #{path}") if @runner.dry_run
 

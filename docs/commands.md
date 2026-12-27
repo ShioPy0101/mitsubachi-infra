@@ -73,6 +73,25 @@ sudo mitsubachi-infra --dry-run deploy release --backend-ref <commit-or-tag> --f
 sudo mitsubachi-infra deploy release --backend-ref <commit-or-tag> --frontend-ref <commit-or-tag>
 ```
 
+停止した時間、工程ごとの時間、省略した工程とその理由は、終了時のログと `release.json` で確認できます。詳しくは [README の「統合本番リリース」](../README.md#統合本番リリース)を参照してください。
+
+### 停止中の画面を初めて導入するとき
+
+画面の表示には、Nginx の設定と画面のファイルが必要です。アプリのリリースより先に `install` を実行します（手順は「Infra自身の更新」）。`install` は API を再起動するので、利用の少ない時間に行ってください。
+
+反映後は、短時間だけ通常のメンテナンスにして外部の端末から確かめます。サーバー内からの要求は停止中も通るため、確認には使えません。
+
+```bash
+sudo mitsubachi-infra maintenance enable
+sudo mitsubachi-infra maintenance status     # enabled (maintenance)
+# 外部の端末から
+curl -sS -D - -o /dev/null https://mitsubachi.shiosalt.com/
+curl -sS -D - https://mitsubachi-api.shiosalt.com/api/v1/me
+sudo mitsubachi-infra maintenance disable
+```
+
+どちらも 503 と `Cache-Control: no-store` を返し、API の本文は `service_maintenance` を含みます。
+
 ## rollback
 
 直前の release へ `current` symlink を戻します。backend rollback は DB migration を戻しません。
@@ -87,7 +106,7 @@ sudo mitsubachi-infra rollback frontend
 
 アプリケーションの本番反映は Infra CLI から実行します。Ruby と Front を含む全サービスの反映は `deploy all`、バージョンを個別指定する場合は `deploy release --backend-ref RUBY_SHA --frontend-ref FRONT_SHA --go-ref GO_SHA` を使います。`deploy backend`、`deploy frontend`、`deploy audio-worker` は個別に反映します。従来の `deploy release` から `--go-ref` を省くと Ruby と Front のみを更新します。
 
-全サービスの反映は Ruby の依存解決・Front と Go のビルドを先に完了させ、次に Ruby・Go の順で DB を更新します。切替後に systemd と Nginx の設定を反映し、サービス状態と既存の本番スモークを検証します。失敗時は直前のアプリと引き継いだ AI ENV に戻し、マイグレーション済みの DB は維持します。初期構築では、Go リポジトリの `go.mod` に対応する Go と FFmpeg を利用できるようにし、既存の [ストレージ設定](media-previews.md) を済ませます。
+全サービスの反映は、サービスを動かしたまま Ruby の依存解決・Front と Go のビルドを完了させ、停止してから Ruby・Go の順で DB を更新します。変更のないビルド・再起動は省略します。切替後に systemd と Nginx の設定を反映し、サービス状態と既存の本番スモークを検証します。失敗時は直前のアプリと引き継いだ AI ENV に戻し、マイグレーション済みの DB は維持します。初期構築では、Go リポジトリの `go.mod` に対応する Go と FFmpeg を利用できるようにし、既存の [ストレージ設定](media-previews.md) を済ませます。
 
 Cloudflare Workers は独立した配備先です。Gateway の `Deploy Gateway` と `cf-workers` Environment が Worker コード・Cloudflare側のSecretを管理します。Gatewayに変更があるときは、その配備と検証を済ませてから対応するサーバー側のリリースを行います。ただし、Gatewayの新しい失敗コードを扱う版の音声ワーカーを先に配備する必要がある変更では、各PRに記載された順序に従います。
 

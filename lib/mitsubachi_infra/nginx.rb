@@ -4,6 +4,7 @@ require 'English'
 require 'erb'
 require 'fileutils'
 require 'time'
+require_relative 'maintenance_page'
 
 module MitsubachiInfra
   class Nginx
@@ -15,6 +16,10 @@ module MitsubachiInfra
     ENABLED = '/etc/nginx/sites-enabled/mitsubachi.conf'
     UBUNTU_DEFAULT = '/etc/nginx/sites-enabled/default'
     BACKUP_ROOT = '/var/lib/mitsubachi-infra/backups/nginx'
+
+    MAINTENANCE_PAGE_PREFIX = '/.mitsubachi-maintenance/'
+    MAINTENANCE_RETURN = 'if ($mitsubachi_maintenance ~ "^(maintenance|update)$") { return 503; }'
+    MAINTENANCE_RETRY_AFTER_SECONDS = 10
 
     DEFAULT_SERVER_PATTERN = /\blisten\s+(?<address>(?:\[::\]:)?80)\s+[^;]*\bdefault_server\b[^;]*;/i
 
@@ -57,6 +62,71 @@ module MitsubachiInfra
       headers.map { |name, value| %(add_header #{name} "#{value}" always;) }
     end
 
+    # 停止中の要求を 503 にする。サーバー内からのスモークテストだけは通す。
+    # Nginx はファイルの中身を読めないので、update_marker の有無でアップデートかどうかを分ける。
+    def maintenance_guard
+      release = @config.fetch('release')
+      [
+        'set $mitsubachi_maintenance "";',
+        "if (-f #{release.fetch('maintenance_flag')}) { set $mitsubachi_maintenance maintenance; }",
+        %(if (-f #{release.fetch('update_marker')}) { set $mitsubachi_maintenance "${mitsubachi_maintenance}+update"; }),
+        'if ($mitsubachi_maintenance = maintenance+update) { set $mitsubachi_maintenance update; }',
+        'if ($remote_addr = 127.0.0.1) { set $mitsubachi_maintenance ""; }',
+        'if ($remote_addr = ::1) { set $mitsubachi_maintenance ""; }'
+      ]
+    end
+
+    # error_page は、location に1つでもあると上の階層の指定を引き継がないので、location ごとに出力する。
+    def maintenance_page_guard
+      ["error_page 503 #{MAINTENANCE_PAGE_PREFIX}$mitsubachi_maintenance.html;", *maintenance_guard, MAINTENANCE_RETURN]
+    end
+
+    # 別オリジンのフロントエンドが応答を読めるよう、cors では Rails と同じ許可を付ける。
+    # 停止中も preflight には成功を返さないと、ブラウザは本体の 503 を読めず通信エラーとして扱う。
+    def maintenance_api_guard(cors: false)
+      preflight = [
+        'set $mitsubachi_preflight "$request_method:$mitsubachi_maintenance";',
+        'if ($mitsubachi_preflight ~ "^OPTIONS:(maintenance|update)$") {',
+        *maintenance_cors_headers.map { |header| "    #{header}" },
+        '    add_header Access-Control-Allow-Methods "GET, POST, PATCH, PUT, DELETE, OPTIONS, HEAD" always;',
+        '    add_header Access-Control-Allow-Headers "Origin, Content-Type, Accept, X-CSRF-Token, X-Requested-With, X-Upload-Session-ID, X-Upload-ID" always;',
+        '    add_header Cache-Control "no-store" always;',
+        '    return 204;',
+        '}'
+      ]
+      ['error_page 503 @mitsubachi_maintenance_api;', *maintenance_guard, *(cors ? preflight : []), MAINTENANCE_RETURN]
+    end
+
+    def maintenance_page_location
+      [
+        "location ^~ #{MAINTENANCE_PAGE_PREFIX} {",
+        '    internal;',
+        "    alias #{MaintenancePage.directory(@config)}/;",
+        '    charset utf-8;',
+        *maintenance_headers.map { |header| "    #{header}" },
+        '    add_header X-Frame-Options "DENY" always;',
+        '    add_header Referrer-Policy "no-referrer" always;',
+        '}'
+      ]
+    end
+
+    # Rails のエラーと同じ形で返す。フロントエンドは code で状態を判別する。
+    def maintenance_api_location(cors: false)
+      headers = maintenance_headers + (cors ? maintenance_cors_headers : [])
+      body = lambda do |kind|
+        message = MaintenancePage::HEADINGS.fetch(kind) + MaintenancePage::WAIT
+        %('{"error":{"code":"service_#{kind}","message":"#{message}"}}')
+      end
+      [
+        'location @mitsubachi_maintenance_api {',
+        '    default_type application/json;',
+        *headers.map { |header| "    #{header}" },
+        "    if ($mitsubachi_maintenance = update) { return 503 #{body.call('update')}; }",
+        "    return 503 #{body.call('maintenance')};",
+        '}'
+      ]
+    end
+
     def render_nginx_conf
       template = File.read(File.join(@repo_root, 'templates', 'nginx', 'nginx.conf.erb'))
       ERB.new(template, trim_mode: '-').result(binding)
@@ -67,12 +137,16 @@ module MitsubachiInfra
       ERB.new(template, trim_mode: '-').result(binding)
     end
 
+    # 設定を変更して reload したときだけ true を返す。
     def install(mode:, remove_default_site: remove_default_site?)
       inspect_existing!(remove_default_site: remove_default_site)
       site_tmp = write_tmp('site', render(mode: mode))
       nginx_conf_tmp = write_tmp('nginx', render_nginx_conf)
       logging_tmp = write_tmp('logging', render_logging_conf)
       validate_candidate_defaults!(site_tmp, remove_default_site: remove_default_site)
+      # 設定が画面を参照し始める前に、画面を置いておく。
+      MaintenancePage.new(repo_root: @repo_root, runner: @runner, logger: @logger)
+                     .install(MaintenancePage.directory(@config))
       safe_apply(site_tmp: site_tmp, nginx_conf_tmp: nginx_conf_tmp, logging_tmp: logging_tmp,
                  remove_default_site: remove_default_site)
     ensure
@@ -95,12 +169,28 @@ module MitsubachiInfra
 
     attr_reader :config
 
+    def maintenance_headers
+      [
+        'add_header Cache-Control "no-store" always;',
+        "add_header Retry-After #{MAINTENANCE_RETRY_AFTER_SECONDS} always;",
+        'add_header X-Content-Type-Options "nosniff" always;'
+      ]
+    end
+
+    def maintenance_cors_headers
+      [
+        %(add_header Access-Control-Allow-Origin "https://#{@config.frontend_host}" always;),
+        'add_header Access-Control-Allow-Credentials "true" always;',
+        'add_header Vary "Origin" always;'
+      ]
+    end
+
     def safe_apply(site_tmp:, nginx_conf_tmp:, logging_tmp:, remove_default_site:)
       changes = planned_changes(site_tmp: site_tmp, nginx_conf_tmp: nginx_conf_tmp, logging_tmp: logging_tmp,
                                 remove_default_site: remove_default_site)
       if changes.empty?
         @logger.puts('[NGINX] configuration already matches rendered templates; skipping write, backup, and reload')
-        return
+        return false
       end
 
       @logger.puts("[NGINX] applying changes: #{changes.join(', ')}")
@@ -138,6 +228,7 @@ module MitsubachiInfra
       end
       test!
       reload
+      true
     rescue StandardError => original_error
       restore(nginx_backup_dir: permanent_backup_dir, site_backup: site_backup, logging_backup: logging_backup,
               had_nginx_conf: had_nginx_conf, had_logging: had_logging, had_target: had_target,
