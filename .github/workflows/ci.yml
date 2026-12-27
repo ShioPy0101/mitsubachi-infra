@@ -61,6 +61,9 @@ jobs:
       - name: 統合リリーステストを実行
         run: ruby -Itest test/test_release_deployment.rb
 
+      - name: メンテナンス表示のテストを実行
+        run: ruby -Itest test/test_maintenance.rb
+
       - name: シェル統合テストを実行
         run: bash test/run_shell_tests.sh
 

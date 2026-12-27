@@ -34,7 +34,7 @@ files.grep(/\.erb\z/).each do |path|
 end
 
 shell_files = files.select do |path|
-  File.file?(File.join(ROOT, path)) && File.open(File.join(ROOT, path), &:readline).match?(%r{\A#!.*\b(?:ba)?sh\b})
+  File.file?(File.join(ROOT, path)) && File.open(File.join(ROOT, path), 'rb', &:readline).match?(%r{\A#!.*\b(?:ba)?sh\b})
 rescue EOFError
   false
 end

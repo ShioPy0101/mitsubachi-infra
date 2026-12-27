@@ -33,6 +33,7 @@ module MitsubachiInfra
       lib/mitsubachi_infra/installer.rb
       lib/mitsubachi_infra/audio_worker_environment.rb
       lib/mitsubachi_infra/nginx.rb
+      lib/mitsubachi_infra/maintenance_page.rb
       lib/mitsubachi_infra/systemd.rb
       lib/mitsubachi_infra/frontend_env.rb
       lib/mitsubachi_infra/health_check.rb
@@ -56,6 +57,11 @@ module MitsubachiInfra
       templates/nginx/lan.conf.erb
       templates/nginx/public_http_challenge.conf.erb
       templates/nginx/public_https.conf.erb
+      templates/maintenance/page.html.erb
+      templates/maintenance/bee.webp
+      templates/maintenance/wash.webp
+      templates/maintenance/zen-kaku-gothic-new-500.woff2
+      templates/maintenance/zen-kaku-gothic-new-700.woff2
       templates/env/frontend.env.erb
       templates/systemd/mitsubachi-api.service.erb
       templates/systemd/mitsubachi-jobs.service.erb
