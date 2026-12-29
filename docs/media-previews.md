@@ -85,10 +85,31 @@ sudo nginx -t
 取得できず、Rails が login organization または external share の対象 item を
 認可した後に返す X-Accel-Redirect でのみ配信されます。
 
+## MP3 の再生専用ファイル
+
+ブラウザの MP3 シークは VBR で数秒ずれるため、Rails は MP3 のプレビュー再生時に
+音声を再エンコードせず MP4 へ格納し直したファイル（`playback-v1/*.mp4`）を
+item ごとの Preview directory に作ります。Original とほぼ同じ容量を使います。
+
+- 公開 HTTPS の `/internal/previews/` は、`/internal/storage/drive_items/` と同じ
+  CORS header を返します。Rails・Front より**先に** Nginx 設定を反映してください。
+  未反映でも Front は従来の MP3 再生へ戻りますが、シークのずれは直りません。
+- 合計20GiB以下と、disk の空き10GiB以上を、変換のたびに守ります。足りなければ最後の再生が
+  古い順に消し、それでも足りなければ変換せず元の MP3 を再生します。値は `/etc/mitsubachi/rails.env` の
+  `MEDIA_PLAYBACK_CACHE_MAX_BYTES` と `MEDIA_PLAYBACK_MIN_FREE_BYTES` で変更できます。
+- `mitsubachi-jobs` が1時間ごとに、14日再生されていないものなどを削除します。
+- 変換は同時に1件だけです。混雑時は元の MP3 を再生します。Rails log の
+  `media_previews.playback_generator` に `Busy`（混雑）や `Insufficient`（容量不足）が残ります。
+- 派生ファイルなので、手動で削除しても次の再生時に作り直されます。
+
+```bash
+sudo find /mnt/external-hdd/mitsubachi/files/previews -path '*/playback-v1/*.mp4' -printf '%s\n' | awk '{s+=$1} END {print s/1e9 " GB"}'
+```
+
 ## Tool がない場合
 
 FFmpeg や libvips を systemd の必須起動条件にはしていません。未導入でも
 Mitsubachi API、download、share、通常 Drive は起動します。libvips がなければ
-画像 Preview、FFmpeg がなければ動画 Preview の生成 request だけが失敗し、
-Frontend は既存の file type icon へフォールバックします。Rails log には
+画像 Preview、FFmpeg がなければ動画 Preview と MP3 の再生専用ファイルの生成 request
+だけが失敗し、Frontend は既存の file type icon または元の MP3 の再生へフォールバックします。Rails log には
 organization ID、DriveItem ID、generator type と失敗理由が記録されます。

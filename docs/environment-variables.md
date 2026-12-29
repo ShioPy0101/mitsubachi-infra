@@ -21,7 +21,9 @@
 | `MAIL_FROM` | yes | no | `Mitsubachi <no-reply@shiosalt.com>` | verified sender | restart API/jobs |
 | `DISCORD_CLIENT_ID` | no | no | `123456789012345678` | Discord でのログイン。`DISCORD_CLIENT_SECRET` とそろうまで無効 | restart API/jobs |
 | `DISCORD_CLIENT_SECRET` | no | yes | redacted | Discord でのログイン | restart API/jobs |
-| `MEDIA_FFMPEG_PATH` | no | no | `ffmpeg` | 動画 Preview 生成に使う FFmpeg。未指定時も `ffmpeg` を PATH から解決 | restart API |
+| `MEDIA_FFMPEG_PATH` | no | no | `ffmpeg` | 動画 Preview と MP3 の再生専用ファイルの生成に使う FFmpeg。未指定時も `ffmpeg` を PATH から解決 | restart API |
+| `MEDIA_PLAYBACK_CACHE_MAX_BYTES` | no | no | `21474836480`（20GiB） | MP3 の再生専用ファイルの合計容量の上限。変換の前に、超える分を最後の再生が古い順に削除し、空かなければ元の MP3 を再生 | restart API/jobs |
+| `MEDIA_PLAYBACK_MIN_FREE_BYTES` | no | no | `10737418240`（10GiB） | MP3 の再生専用ファイルを作った後も Preview の disk に残す空き容量。下回るなら変換せず元の MP3 を再生 | restart API/jobs |
 
 `MEDIA_FFMPEG_PATH` は HTTP 入力ではなく、管理者が Rails service の実行環境へ
 設定する executable 名または path です。通常の Ubuntu package 配置では未指定の
