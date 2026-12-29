@@ -2441,6 +2441,19 @@ class MitsubachiInfraTest < Minitest::Test
     assert_includes rendered, 'add_header Access-Control-Expose-Headers "Content-Disposition" always;'
   end
 
+  def test_公開HTTPSの再生用previewはstorageと同じCORSを返しinternalのまま配信する
+    config = production_config('/tmp/mitsubachi-test')
+    rendered = MitsubachiInfra::Nginx.new(config: config, runner: RecordingRunner.new, repo_root: ROOT)
+                                     .render(mode: 'public_https')
+    previews = rendered[%r{location /internal/previews/ \{.*?^    \}}m]
+
+    assert_includes previews, 'internal;'
+    assert_includes previews, 'add_header Access-Control-Allow-Origin "https://mitsubachi.shiosalt.com" always;'
+    assert_includes previews, 'add_header Access-Control-Allow-Credentials "true" always;'
+    assert_includes previews, 'add_header Vary "Origin" always;'
+    refute_includes previews, 'Access-Control-Allow-Origin "*"'
+  end
+
   def test_公開HTTPSのフロントエンドは全てのlocationにセキュリティヘッダーを付ける
     config = production_config('/tmp/mitsubachi-test')
     rendered = MitsubachiInfra::Nginx.new(config: config, runner: RecordingRunner.new, repo_root: ROOT)

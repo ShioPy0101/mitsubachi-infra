@@ -176,6 +176,11 @@ server {
         alias /mnt/external-hdd/mitsubachi/files/previews/;
         sendfile on;
         tcp_nopush on;
+        # 音声プレビューは音量の自動調整（Web Audio）のため crossOrigin 付きで再生専用ファイルを読む。
+        # storage と同じ CORS 契約がないと、ブラウザが 206 レスポンスを拒否して再生できない。
+        add_header Access-Control-Allow-Origin "https://<%= config.frontend_host %>" always;
+        add_header Access-Control-Allow-Credentials "true" always;
+        add_header Vary "Origin" always;
         add_header X-Content-Type-Options nosniff always;
     }
 
