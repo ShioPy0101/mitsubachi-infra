@@ -94,8 +94,12 @@ item ごとの Preview directory に作ります。Original とほぼ同じ容�
 - 公開 HTTPS の `/internal/previews/` は、`/internal/storage/drive_items/` と同じ
   CORS header を返します。Rails・Front より**先に** Nginx 設定を反映してください。
   未反映でも Front は従来の MP3 再生へ戻りますが、シークのずれは直りません。
-- 容量は `mitsubachi-jobs` が1時間ごとに整理します（最後の再生から14日、合計20GBまで）。
-  上限は `/etc/mitsubachi/rails.env` の `MEDIA_PLAYBACK_CACHE_MAX_BYTES` で変更できます。
+- 合計20GiB以下と、disk の空き10GiB以上を、変換のたびに守ります。足りなければ最後の再生が
+  古い順に消し、それでも足りなければ変換せず元の MP3 を再生します。値は `/etc/mitsubachi/rails.env` の
+  `MEDIA_PLAYBACK_CACHE_MAX_BYTES` と `MEDIA_PLAYBACK_MIN_FREE_BYTES` で変更できます。
+- `mitsubachi-jobs` が1時間ごとに、14日再生されていないものなどを削除します。
+- 変換は同時に1件だけです。混雑時は元の MP3 を再生します。Rails log の
+  `media_previews.playback_generator` に `Busy`（混雑）や `Insufficient`（容量不足）が残ります。
 - 派生ファイルなので、手動で削除しても次の再生時に作り直されます。
 
 ```bash
