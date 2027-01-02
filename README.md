@@ -666,9 +666,13 @@ RESEND_API_KEY / MAIL_FROM
 DISCORD_CLIENT_ID / DISCORD_CLIENT_SECRET
   Discord でのログイン用（任意）。両方そろうまで無効になる。
   取得と設定の手順は docs/environment-variables.md を参照する。
+
+VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT
+  プッシュ通知用（任意）。3つそろうまで無効になる。
+  作り方と設定の手順は docs/environment-variables.md を参照する。
 ```
 
-`/etc/mitsubachi/rails.env` の推奨 owner/group/mode は `root:deploy 0640` です。4 つの `DATABASE*_URL`、`RAILS_MASTER_KEY`、`SECRET_KEY_BASE`、`RESEND_API_KEY`、`DISCORD_CLIENT_SECRET` は標準出力やログへ表示しません。単一 `DATABASE_URL` だけの旧構成は Rails production 起動前に停止します。
+`/etc/mitsubachi/rails.env` の推奨 owner/group/mode は `root:deploy 0640` です。4 つの `DATABASE*_URL`、`RAILS_MASTER_KEY`、`SECRET_KEY_BASE`、`RESEND_API_KEY`、`DISCORD_CLIENT_SECRET`、`VAPID_PRIVATE_KEY` は標準出力やログへ表示しません。単一 `DATABASE_URL` だけの旧構成は Rails production 起動前に停止します。
 
 この Infra は Rails code を変更しません。`SESSION_COOKIE_SECURE=false` を Rails が参照していない場合、または production で `secure: true` が固定されている場合、LAN HTTP では Cookie session が送信されず認証できません。これは `mitsubachi-ruby` 側の確認・修正事項です。LAN mode から public mode へ切り替える場合は Secure Cookie を必須へ戻してください。
 
