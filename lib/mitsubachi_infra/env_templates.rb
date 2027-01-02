@@ -35,6 +35,11 @@ module MitsubachiInfra
         # Discord でのログイン（任意）。両方そろうまで無効になる。
         DISCORD_CLIENT_ID=
         DISCORD_CLIENT_SECRET=
+
+        # プッシュ通知（任意）。3つそろうまで無効になる。
+        VAPID_PUBLIC_KEY=
+        VAPID_PRIVATE_KEY=
+        VAPID_SUBJECT=
       ENV
     end
 

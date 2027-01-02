@@ -1226,6 +1226,15 @@ class MitsubachiInfraTest < Minitest::Test
     end
   end
 
+  def test_rails_envの雛形はプッシュ通知の鍵を空で用意する
+    rendered = MitsubachiInfra::EnvTemplates.rails_env(production_config('/tmp/mitsubachi-test'))
+    example = File.read(File.expand_path('../env/rails.env.example', __dir__))
+
+    [rendered, example].each do |text|
+      %w[VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY VAPID_SUBJECT].each { |name| assert_match(/^#{name}=$/, text) }
+    end
+  end
+
   def test_rails_env_lan_hosts
     config = MitsubachiInfra::Configuration.new('/missing', data: config_data(
       'deployment_mode' => 'lan',
@@ -1451,13 +1460,14 @@ class MitsubachiInfraTest < Minitest::Test
     error = assert_raises(MitsubachiInfra::CommandError) do
       runner.run('false', 'DATABASE_URL=postgresql://app:secret@127.0.0.1/db',
                  'RAILS_MASTER_KEY=master-secret', 'RESEND_API_KEY=mail-secret',
-                 'DISCORD_CLIENT_SECRET=discord-secret')
+                 'DISCORD_CLIENT_SECRET=discord-secret', 'VAPID_PRIVATE_KEY=push-secret')
     end
 
     refute_includes error.message, 'app:secret'
     refute_includes error.message, 'master-secret'
     refute_includes error.message, 'mail-secret'
     refute_includes error.message, 'discord-secret'
+    refute_includes error.message, 'push-secret'
     assert_operator error.message.scan('<redacted>').length, :>=, 4
   end
 

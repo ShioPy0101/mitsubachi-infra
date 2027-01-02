@@ -11,6 +11,7 @@ module MitsubachiInfra
       /(RAILS_MASTER_KEY=)[^\s]+/,
       /(SECRET_KEY_BASE=)[^\s]+/,
       /(RESEND_API_KEY=)[^\s]+/,
+      /(VAPID_PRIVATE_KEY=)[^\s]+/,
       /(SMTP_PASSWORD=)[^\s]+/,
       /([A-Z0-9_]*(?:PASSWORD|TOKEN|SECRET)=)[^\s]+/,
       /(-----BEGIN [A-Z ]*PRIVATE KEY-----).*?(-----END [A-Z ]*PRIVATE KEY-----)/m,

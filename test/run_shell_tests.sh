@@ -81,6 +81,10 @@ fi
 redacted="$(bash -c 'source "$1/scripts/lib/common.sh"; redact_env_line "DISCORD_CLIENT_SECRET=discord-secret"; redact_log_text "run DISCORD_CLIENT_SECRET=discord-secret"' _ "${ROOT}")"
 [[ "${redacted}" != *discord-secret* && "${redacted}" == *'DISCORD_CLIENT_SECRET=<redacted>'* ]] || fail "Discord client secret is redacted"
 
+# shellcheck disable=SC2016
+redacted="$(bash -c 'source "$1/scripts/lib/common.sh"; redact_env_line "VAPID_PRIVATE_KEY=push-secret"; redact_log_text "run VAPID_PRIVATE_KEY=push-secret"' _ "${ROOT}")"
+[[ "${redacted}" != *push-secret* && "${redacted}" == *'VAPID_PRIVATE_KEY=<redacted>'* ]] || fail "VAPID private key is redacted"
+
 grep -F 'EnvironmentFile=<%= @config.fetch("paths").fetch("rails_env") %>' "${ROOT}/templates/systemd/mitsubachi-api.service.erb" >/dev/null || fail "systemd template reads rails env"
 grep -F 'bundle exec bin/jobs' "${ROOT}/templates/systemd/mitsubachi-jobs.service.erb" >/dev/null || fail "worker systemd template runs bin/jobs"
 grep -F 'proxy_pass http://127.0.0.1:<%= config.fetch("ports").fetch("rails") %>;' "${ROOT}/templates/nginx/public_https.conf.erb" >/dev/null || fail "Nginx proxies API to localhost Rails"
@@ -105,7 +109,7 @@ if rg -n 'system\\("|`git |git clone #|certbot .*#\\{' "${ROOT}/lib" >/tmp/mitsu
   fail "ruby code must not assemble shell commands"
 fi
 
-if rg -n 'RAILS_MASTER_KEY=[A-Za-z0-9]|SECRET_KEY_BASE=[A-Za-z0-9]|RESEND_API_KEY=[A-Za-z0-9]|DISCORD_CLIENT_SECRET=[A-Za-z0-9]' "${ROOT}" --glob '!test/**' >/tmp/mitsubachi-test.out 2>/tmp/mitsubachi-test.err; then
+if rg -n 'RAILS_MASTER_KEY=[A-Za-z0-9]|SECRET_KEY_BASE=[A-Za-z0-9]|RESEND_API_KEY=[A-Za-z0-9]|DISCORD_CLIENT_SECRET=[A-Za-z0-9]|VAPID_PRIVATE_KEY=[A-Za-z0-9]' "${ROOT}" --glob '!test/**' >/tmp/mitsubachi-test.out 2>/tmp/mitsubachi-test.err; then
   fail "tracked files contain obvious secrets"
 fi
 
